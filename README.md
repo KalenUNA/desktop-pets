@@ -1,4 +1,47 @@
-# Desktop Pets · 无 AI 版
+# Desktop Pets (No AI API)
+
+A crow, a dog, a cat, and a mouse share your Windows desktop. Leave a few of them out and they’ll chase each other, bring you pictures, or wander off to find a place to nap. They run locally and work offline.
+
+**[Download the Windows ZIP](https://github.com/KalenUNA/desktop-pets/raw/refs/heads/main/Desktop%20Pets.zip)**
+
+1. Choose **Extract All**, open the extracted folder, and double-click `desktop pets.exe`.
+2. Click the crow icon in the Windows system tray to open the controls. If it’s hidden, click the arrow next to the clock.
+3. Click a pet’s portrait to show it. Click again to hide it.
+
+### Playing with the pets
+
+| To… | Do this |
+| --- | --- |
+| Give a pet something to do | Right-click the pet on the desktop and choose an action. |
+| Move a pet | Hold its body with the left mouse button, drag, and release. |
+| Get your cursor back | Shake the mouse quickly or tap Esc. In Settings you can toggle cursor grabbing and pet dragging separately. |
+| Offer food or a toy | Open Food & Toys and drag something onto the desktop. Try cheese, fish, a ball, or a ball of yarn. |
+| Let pets play together | Show at least two pets. When idle, they may chase, wrestle, or pass a toy. |
+| Quit | Choose Quit at the bottom of the controls. The × only closes the control window. |
+
+### Notes and pictures
+
+- **Close a note** by right-clicking the paper.
+- **Close a picture** by right-clicking the picture itself.
+- **Move either one** by left-dragging it after a pet puts it down. Double-click it to call a nearby idle pet to pick it up again.
+- Add PNG, JPG, or GIF files to `photos/`, or select another local picture folder in the desktop settings.
+- Write your own notes, one per line, in `tips/English.txt` (English) or `tips/我的便签.txt` (Chinese).
+- Live weather and updates to Chinese sayings are optional. Choose month-based weather to play offline.
+
+### What each animal does
+
+- **Crow** collects copies of desktop icons to build a nest. Your files stay in place. Drag the nest to move it.
+- **Dog** digs a hole and buries a bone. Once it’s buried, right-click the dog to send it back to dig it up.
+- **Cat** slips under a desktop icon for a nap.
+- **Mouse** digs a burrow in a corner, ducks inside, and peeks back out.
+
+In Settings, you can choose which pets may do their special activities and whose progress carries over when you quit.
+
+Inspired by [Desktop Goose](https://samperson.itch.io/desktop-goose).
+
+---
+
+## Desktop Pets（无AI接口）
 
 四只住在 Windows 桌面上的小动物：乌鸦、小狗、小猫和老鼠。它们会散步、打闹、叼来便签和图片。日常行为在本地运行，离线也能玩，无需账号或 AI 密钥。
 
@@ -8,7 +51,7 @@
 2. 打开解压后的文件夹，双击 `desktop pets.exe`。
 3. 点击任务栏右下角的乌鸦图标打开控制窗。找不到时，点托盘的上箭头。
 
-## 常用操作
+### 常用操作
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
@@ -21,7 +64,7 @@
 | 让几只一起玩 | 点亮两只或更多头像。空闲时它们会追逐、打闹或传玩具。 |
 | 退出 | 点控制窗底部的「退出程序」。右上角的 × 只收起控制窗。 |
 
-## 便签和图片
+### 便签和图片
 
 - **关便签**：在便签纸上单击右键。
 - **关图片**：在图片上单击右键。
@@ -31,7 +74,7 @@
 - **写便签**：中文写进 `tips/我的便签.txt`，英文写进 `tips/English.txt`，每行一句。
 - **可选联网**：在「桌面 → 图片与便签」可开启中文口头禅更新；在「设置 → 室外天气」可以选城市、Windows 定位或仅按月份。
 
-## 四只动物
+### 四只动物
 
 - **乌鸦**会从桌面图标附近翻找材料筑巢。它叼走的是图标的样子，原文件仍在原处。按住鸟窝可以移动整个窝。
 - **小狗**会刨坑埋骨头。右键小狗，埋过之后可以叫它「去挖回骨头」。
