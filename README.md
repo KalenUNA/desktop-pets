@@ -1,12 +1,19 @@
-# Desktop Pets (No AI API)
+# Desktop Pets
 
-A crow, a dog, a cat, and a mouse share your Windows desktop. Leave a few of them out and they’ll chase each other, bring you pictures, or wander off to find a place to nap. They run locally and work offline.
+A crow, a dog, a cat, and a mouse share your Windows desktop. They chase each other, bring you pictures, and find places to nap. They can chat with pixel text and their own little voices. Everyday behavior and casual chat work offline.
 
 **[Download the Windows ZIP](https://github.com/KalenUNA/desktop-pets/raw/refs/heads/main/Desktop%20Pets.zip)**
 
 1. Choose **Extract All**, open the extracted folder, and double-click `desktop pets.exe`.
 2. Click the crow icon in the Windows system tray to open the controls. If it’s hidden, click the arrow next to the clock.
 3. Click a pet’s portrait to show it. Click again to hide it.
+
+### Optional Gemini dialogue
+
+- Open **Settings → Pet chat** to preview dialogue, adjust its frequency, or mute the voices.
+- To use Gemini, choose **Add Gemini API key** and enter your own [Google AI Studio key](https://aistudio.google.com/apikey). You can replace or remove the saved key in the same place.
+- Choose **Generate Gemini dialogue from images**, select up to five images, and optionally describe what you did. Gemini 4 Hydrogen uses the selected images and your description to write dialogue.
+- The app sends those inputs when you click **Generate**. Screen capture is manual. Windows encrypts a saved key for your user account, and API usage counts toward your Google project.
 
 ### Playing with the pets
 
@@ -41,15 +48,22 @@ Inspired by [Desktop Goose](https://samperson.itch.io/desktop-goose).
 
 ---
 
-## Desktop Pets（无AI接口）
+## Desktop Pets（可自填 Gemini API Key）
 
-四只住在 Windows 桌面上的小动物：乌鸦、小狗、小猫和老鼠。它们会散步、打闹、叼来便签和图片。日常行为在本地运行，离线也能玩，无需账号或 AI 密钥。
+乌鸦、小狗、小猫和老鼠住在你的 Windows 桌面上。它们会散步、打闹、叼来便签和图片，也会用各自的声音配上像素气泡聊天。日常行为和闲聊可以离线使用。
 
 **[下载 Windows 便携版 ZIP](https://github.com/KalenUNA/desktop-pets/raw/refs/heads/main/Desktop%20Pets.zip)**
 
 1. 下载后选「全部解压」。
 2. 打开解压后的文件夹，双击 `desktop pets.exe`。
 3. 点击任务栏右下角的乌鸦图标打开控制窗。找不到时，点托盘的上箭头。
+
+### 可选的 Gemini 对白
+
+- 打开「设置 → 桌宠聊天」，可以预览对白、调节聊天频率，或单独关闭对白语音。
+- 要使用 Gemini，点「添加 Gemini API Key」并填入你自己的 [Google AI Studio Key](https://aistudio.google.com/apikey)。之后可以在同一处更换或删除。
+- 点「用图片生成 Gemini 对白」，最多可选 5 张图，也可以加一两句操作说明。Gemini 4 Hydrogen 根据这组素材生成对白。
+- 点击生成时，程序会发送你选中的图片和说明。图像由你手动选择。保存的 Key 由 Windows 用当前用户身份加密，用量计到你的 Google 项目。
 
 ### 常用操作
 

@@ -666,8 +666,8 @@ namespace DeskTrio {
             if(esc&&(pressedPet!=null||placing!=null)){ignoreMouseUp=true;EndPlacement();previousEscape=true;return;}
             if(esc&&!(ControlsOpen&&controls.ContainsFocus)){if(!previousEscape)CancelTug();escAge+=dt;if(escAge>.9){Close();return;}}else escAge=0;previousEscape=esc;
             if(menu.Visible)CheckMenuPress(Cursor.Position,Control.MouseButtons);
-            sounds.Idle(now);UpdateWeather();if(paused||editing)return;
-            if(placing!=null||pressedPet!=null)return;
+            sounds.Idle(now);UpdateWeather();
+            if(paused||editing||placing!=null||pressedPet!=null){ClearChatDamage();StopChatVoice();return;}
             if(soundEnabled&&VisiblePet(residentCrow)&&residentCrow.Job==Job.Wander&&playTime>=nextCaw){
                 sounds.Play(Cue.Caw,now);nextCaw=playTime+45+choices.Next(36);
             }
@@ -730,6 +730,7 @@ namespace DeskTrio {
                 } else if(p==tugOwner&&p.Job!=Job.Tug){ReleasePointer();tugOwner=null;}
                 Invalidate(LocalBox(p));DirtyMarks(p);
             }
+            TickChat(now);
         }
         protected override void OnPaintBackground(PaintEventArgs e){
             e.Graphics.FillRectangle(Brushes.Magenta,e.ClipRectangle);
@@ -769,8 +770,10 @@ namespace DeskTrio {
                 }
             }
             if(ghost.HasValue)itemArt.Draw(g,ghost.Value,(float)ghostAt.X,(float)ghostAt.Y,1.25f,0);
+            DrawChat(g,clock.Elapsed.TotalSeconds);
         }
         protected override void OnFormClosed(FormClosedEventArgs e){
+            CancelGeminiChat();pixelChat.Dispose();
             EndWeatherRequest();FinishNestDrag();ReleasePointer();tapTest.Dispose();if(controls!=null)controls.Dispose();timer.Change(Timeout.Infinite,Timeout.Infinite);if(!smoke)SystemEvents.DisplaySettingsChanged-=DisplayChanged;
             foreach(Paper p in papers.ToArray())p.Close();
             if(shelf!=null)shelf.Dispose();itemArt.Dispose();
@@ -843,7 +846,7 @@ namespace DeskTrio {
             ReadDisplay(40,null);
             if(visibleMask!=8)throw new InvalidOperationException("New explicit dog choice was lost");
             ReadDisplay(null,null);
-            CheckPointerAndMenu();CheckPlayControls();
+            CheckPointerAndMenu();CheckPlayControls();CheckChatControls();
             foreach(Season season in Enum.GetValues(typeof(Season))){
                 var sample=new Pet(PetKind.Rat,new V(110,110),142,()=>season);
                 using(var seasonalMenu=new ContextMenuStrip()){

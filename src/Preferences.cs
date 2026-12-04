@@ -7,6 +7,8 @@ namespace DeskTrio {
     sealed class PetOptions {
         public int First=20,Min=20,Max=40;
         public bool AllowGrab=true,AllowPetDrag=true,RandomGrab,UseColors;
+        public bool ChatEnabled=true,ChatVoice=true;
+        public ChatFrequency Frequency=ChatFrequency.Medium;
         public Color[] Colors=(Color[])Defaults.Clone();
         public static readonly Color[] Defaults={
             Color.FromArgb(165,107,90),Color.FromArgb(228,166,162),Color.FromArgb(34,35,42),
@@ -28,12 +30,18 @@ namespace DeskTrio {
             AllowPetDrag=Read(key,"AllowPetDrag",1,0,1)==1;
             AllowGrab=Read(key,"Task_CanAttackMouse",1,0,1)==1;RandomGrab=Read(key,"AttackRandomly",0,0,1)==1;
             UseColors=Read(key,"UseCustomColors",0,0,1)==1;
+            ChatEnabled=Read(key,"PetChatEnabled",1,0,1)==1;
+            ChatVoice=Read(key,"PetChatVoice",1,0,1)==1;
+            Frequency=(ChatFrequency)Read(key,"ChatFrequency",1,0,2);
             for(int i=0;i<Colors.Length;i++)Colors[i]=Color.FromArgb(unchecked((int)0xff000000)|Read(key,"Color"+i,Defaults[i].ToArgb()&0xffffff,0,0xffffff));
         }
         public void Save(string key){
             string[] names={"FirstWanderTimeSeconds","MinWanderingTimeSeconds","MaxWanderingTimeSeconds","Task_CanAttackMouse","AttackRandomly","UseCustomColors","AllowPetDrag"};
             int[] values={First,Min,Max,AllowGrab?1:0,RandomGrab?1:0,UseColors?1:0,AllowPetDrag?1:0};
             for(int i=0;i<names.Length;i++)Registry.SetValue(key,names[i],values[i],RegistryValueKind.DWord);
+            Registry.SetValue(key,"PetChatEnabled",ChatEnabled?1:0,RegistryValueKind.DWord);
+            Registry.SetValue(key,"PetChatVoice",ChatVoice?1:0,RegistryValueKind.DWord);
+            Registry.SetValue(key,"ChatFrequency",(int)Frequency,RegistryValueKind.DWord);
             for(int i=0;i<Colors.Length;i++)Registry.SetValue(key,"Color"+i,Colors[i].ToArgb()&0xffffff,RegistryValueKind.DWord);
         }
     }
