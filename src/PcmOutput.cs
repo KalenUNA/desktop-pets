@@ -55,6 +55,7 @@ namespace DeskTrio {
             if(Error!=0){Dispose();return false;}return true;
         }
         public void Idle(double now){if(device!=IntPtr.Zero&&now-last>4)Dispose();}
+        public void Reset(){if(device!=IntPtr.Zero)waveOutReset(device);}
         public void Dispose(){
             if(device==IntPtr.Zero)return;
             waveOutReset(device);

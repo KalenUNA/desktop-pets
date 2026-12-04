@@ -116,7 +116,128 @@ namespace DeskTrio {
                 Need(yielded&&pushed&&braced,"Missing brace and counterpull for "+kind);
             }
         }
+        static void CheckChat(){
+            Need(ChatPlayback.Cooldown(ChatFrequency.High,1)<ChatPlayback.Cooldown(ChatFrequency.Medium,0)
+                &&ChatPlayback.Cooldown(ChatFrequency.Medium,1)<ChatPlayback.Cooldown(ChatFrequency.Low,0),"Chat frequency changes the cooldown range");
+            var lines=new[]{
+                new ChatLine(PetKind.Crow,"Look, the left chair leg doubled in length."),
+                new ChatLine(PetKind.Rat,"Three meetings for one leg.",true)
+            };
+            var playback=new ChatPlayback();
+            playback.Play(lines,0);
+            Need(playback.ShownText(.6).Length>0&&playback.ShownText(.6).Length<lines[0].Text.Length,"Crow text reveals progressively");
+            playback.Tick(1.55,kind=>true);
+            Need(playback.Current.Speaker==PetKind.Rat&&playback.InterruptedSpeaker==PetKind.Crow,"Rat interrupts before the line ends");
+            playback.Play(lines,0);
+            playback.Tick(1.55,kind=>kind==PetKind.Crow);
+            Need(playback.Current.Speaker==PetKind.Crow,"A hidden rat does not cut off the crow");
+            playback.Tick(5,kind=>kind==PetKind.Crow);
+            Need(playback.Current==null,"A hidden rat does not display a line");
+
+        }
+
+        static void CheckGemini(){
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            var cast=new[]{PetKind.Crow,PetKind.Rat};
+            var delivered=new List<ChatLine>();
+            var first=json.Serialize(new {speaker="crow",text="Look at that leg.",interrupt=false});
+            var second=json.Serialize(new {speaker="rat",text="It can walk out on you.",interrupt=true});
+            var hidden=json.Serialize(new {speaker="dog",text="I was here.",interrupt=false});
+            string start="data: "+json.Serialize(new {event_type="step.start",step=new {type="model_output",content=new[]{new {type="text",text="["+first.Substring(0,12)}}}})+"\n\n";
+            string delta="data: "+json.Serialize(new {event_type="step.delta",delta=new {type="text",text=first.Substring(12)+","+hidden+","+second+"]"}})+"\n\n";
+            string thought="data: "+json.Serialize(new {event_type="step.delta",delta=new {type="thought_summary",text="[irrelevant]"}})+"\n\n";
+            string end="data: "+json.Serialize(new {event_type="interaction.completed",interaction=new {status="completed"}})+"\n";
+            using(var source=new StringReader(thought+start+delta+end)){
+                int count=GeminiChat.ReadStream(source,cast,delivered.Add,System.Threading.CancellationToken.None);
+                Need(count==2&&delivered[0].Speaker==PetKind.Crow&&delivered[1].Interrupt,"Gemini stream assembles only visible dialogue");
+            }
+            bool incomplete=false;
+            delivered.Clear();
+            try{
+                using(var source=new StringReader(start+delta))
+                    GeminiChat.ReadStream(source,cast,delivered.Add,System.Threading.CancellationToken.None);
+            }catch(InvalidDataException){incomplete=true;}
+            Need(incomplete&&delivered.Count==2,"Gemini delivers complete lines before request completion");
+            var playback=new ChatPlayback();
+            playback.Play(new[]{delivered[0]},0);
+            string alreadyShown=playback.ShownText(.2);
+            playback.Append(delivered[1],.2);
+            Need(playback.ShownText(.2)==alreadyShown,"Streaming line must not restart the first bubble");
+            playback.Tick(.60,kind=>true);
+            Need(playback.InterruptedSpeaker==PetKind.Crow,"Streamed comment still interrupts a current bubble");
+
+            using(var cancel=new System.Threading.CancellationTokenSource()){
+                cancel.Cancel();
+                delivered.Clear();
+                bool cancelled=false;
+                try{
+                    using(var source=new StringReader(start+delta+end))
+                        GeminiChat.ReadStream(source,cast,delivered.Add,cancel.Token);
+                }catch(OperationCanceledException){cancelled=true;}
+                Need(cancelled&&delivered.Count==0,"Cancelled Gemini stream must not enqueue dialogue");
+            }
+
+            string folder=NewTestFolder(),file=Path.Combine(folder,"gemini-frame.png");
+            try{
+                using(var frame=new Bitmap(16,12))frame.Save(file,ImageFormat.Png);
+                var payload=json.Deserialize<Dictionary<string,object>>(GeminiChat.BuildPayload(new[]{file,file},"mesh changed",cast,false,System.Threading.CancellationToken.None));
+                var content=(System.Collections.IList)payload["input"];
+                Need((string)payload["model"]=="gemini-4-hydrogen"&&(bool)payload["stream"]&&!(bool)payload["store"],"Use only stateless streamed Hydrogen");
+                Need(content.Count==5&&(string)((Dictionary<string,object>)content[1])["mime_type"]=="image/jpeg"
+                    &&((string)((Dictionary<string,object>)content[0])["text"]).Contains("Frame 1 of 2")
+                    &&((string)((Dictionary<string,object>)content[2])["text"]).Contains("Frame 2 of 2")
+                    &&!json.Serialize(content).Contains("gemini-frame.png"),"Payload contains chronological inline images without local filenames");
+            }finally{File.Delete(file);Directory.Delete(folder);}
+
+            using(var pixel=new PixelChat())using(var frame=new Bitmap(385,95))using(var g=Graphics.FromImage(frame)){
+                var a=pixel.SizeFor("左前腿拉长了一点。",360);
+                Need(a.Width>80&&a.Width<=360&&a.Width%2==0,"Pixel text has stable scaled bounds");
+                var box=new Rectangle(new Point(12,8),a);
+                pixel.Draw(g,box,"左前腿拉长",false,a.Width/2);
+                Need(frame.GetPixel(a.Width/2+12,12).A==255&&frame.GetPixel(12,8).A==0,"Pixel bubble has a transparent stepped corner");
+            }
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                Cue cue=PetSpeech.Sample(kind,"哎",0);
+                Need(PetSpeech.IsVoice(cue)&&((int)cue-(int)Cue.RatTalk0)/PetSpeech.Variants==(int)kind,"Dialogue voice belongs to the actor");
+                Need(PetSpeech.Sample(kind,"cat",1)!=PetSpeech.Sample(kind,"cut",1),"Changed word changes the local vowel");
+                using(var clip=PetSpeech.Wave(cue)){
+                    double seconds=(clip.Length-44)/48000.0;
+                    if(kind==PetKind.Dog)Need(seconds>.36&&seconds<.42,"Dog holds a full rounded note");
+                    else if(kind==PetKind.Cat)Need(seconds>.14&&seconds<.18,"Cat uses a short voiced hum");
+                    else Need(seconds>0&&seconds<PetSpeech.LetterSeconds(kind),"A chirp finishes before the next letter");
+                }
+            }
+            Need(PetSpeech.LetterSeconds(PetKind.Crow)<PetSpeech.LetterSeconds(PetKind.Rat)
+                &&PetSpeech.LetterSeconds(PetKind.Rat)<PetSpeech.LetterSeconds(PetKind.Cat)
+                &&PetSpeech.LetterSeconds(PetKind.Cat)<PetSpeech.LetterSeconds(PetKind.Dog),"Each actor has its own speaking pace");
+            const string sameLine="哎，你快看，那边有个奇怪的东西！";
+            int[] dog=PetSpeech.Plan(PetKind.Dog,sameLine);
+            int[] cat=PetSpeech.Plan(PetKind.Cat,sameLine);
+            int[] rat=PetSpeech.Plan(PetKind.Rat,sameLine);
+            int[] crow=PetSpeech.Plan(PetKind.Crow,sameLine);
+            Need(dog.Length==2&&PetSpeech.Plan(PetKind.Dog,"没事。").Length==1
+                &&dog[1]>sameLine.Length/2,"Dog voices one or two spaced calls");
+            Need(cat.Length<rat.Length&&rat.Length<crow.Length&&crow.Length>sameLine.Length/2,
+                "The dialogue uses different numbers and patterns of sounds for each actor");
+            Need(PetSpeech.Plan(PetKind.Crow,"……！").Length==0,"Punctuation alone is silent");
+            foreach(int point in rat)Need(char.IsLetterOrDigit(sameLine[point]),"Accent starts only on visible text");
+            const string testKey="test-key-not-for-a-service";
+            Need(GeminiKey.Select(testKey,_=>{throw new InvalidOperationException("Environment must not override the saved key");})==testKey,
+                "Saved user Key is preferred");
+#if PERSONAL_EDITION
+            Need(GeminiKey.ValueName=="GeminiApiKey"&&GeminiKey.Select("",name=>
+                name=="GOOGLE_API_KEY"?testKey:null)==testKey,"Personal edition can reuse the local key configuration");
+#else
+            Need(GeminiKey.ValueName=="GeminiApiKeyPublic"&&GeminiKey.Select("",name=>testKey)=="",
+                "Public edition starts without a key, even if the computer has Gemini environment variables");
+#endif
+            byte[] sealedKey=GeminiKey.Seal(testKey);
+            Need(GeminiKey.Unseal(sealedKey)==testKey&&GeminiKey.Unseal(null)=="","Gemini key round trips using Windows user protection");
+            Need(System.Text.Encoding.UTF8.GetString(sealedKey).IndexOf(testKey,StringComparison.Ordinal)<0,"Gemini key is not stored as plain text");
+        }
+
         public static void Run(){
+            CheckChat();CheckGemini();
             CheckTugFooting();CheckTugGestures();
             CheckNewActivities();
             CheckWinter();

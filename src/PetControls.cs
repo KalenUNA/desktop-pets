@@ -396,6 +396,7 @@ namespace DeskTrio {
                             if(!enabled)CancelTug();
                             if(!smoke)options.Save(Preferences);
                         });
+                    ChatSettings(grid);
                     MemorySettings(grid);
                 }
                 if(page==3)SupplyList(grid);
