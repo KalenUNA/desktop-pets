@@ -16,7 +16,6 @@ namespace DeskTrio {
         public void Idle(double now){output.Idle(now);speech.Idle(now);}
         public void Speak(PetKind pet,string text,int index,double now){speech.Play(PetSpeech.Sample(pet,text,index),now);}
         public void StopSpeaking(){speech.Reset();}
-        public void Preview(double now){output.Play(Cue.Step,now);nextSound=now+.18;}
         double nextSound;
         Pet stepSource;
         double sourceUntil;

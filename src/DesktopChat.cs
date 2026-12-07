@@ -1,5 +1,7 @@
-﻿using System;
+using System.Linq;
+using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
@@ -10,28 +12,50 @@ using System.Windows.Forms;
 namespace DeskTrio {
     sealed partial class Desktop {
         readonly ChatPlayback chat=new ChatPlayback();
-        readonly Random chatRandom=new Random();
-        readonly HabitatAct[] observedActs=new HabitatAct[4];
         readonly PixelChat pixelChat=new PixelChat();
         ChatLine speakingLine;
         int[] voicePoints;
         int nextVoicePoint;
         Rectangle chatDamage;
-        double nextChatAt,nextChatEventCheck,lastChatAt=double.NegativeInfinity;
         CancellationTokenSource geminiCancel;
         Task<int> geminiRequest;
         ConcurrentQueue<ChatLine> geminiLines;
         bool chatEnglish,geminiEnglish,geminiStarted;
         string geminiStatus;
+        Label geminiHint;
+        string observingKey;
+        ScreenDialogueWindow observedWindow,captureWindow,lastCapturedWindow;
+        Task<ScreenDialogueFrame> capture;
+        ScreenDialogueFrame lastScreenFrame,lastSentFrame;
+        double nextScreenPoll,nextCapture,windowSince,nextRequest,nextScreenComment,lastFrameAt;
+        bool openingPending;
+        int nextLead;
+        Pet commentGlance;
+        V glanceTarget;
+        double glanceUntil;
+
 
         void ChatSettings(TableLayoutPanel grid){
-            Heading(grid,L("桌宠聊天","Pet chat"));
-            SettingCheck(grid,"petChatEnabled",L("允许宠物自动闲聊","Allow ambient pet chat"),options.ChatEnabled,
-                L("在专属动作或彼此经过时偶尔开口","Let pets talk during their activities or nearby encounters"),enabled=>{
-                    options.ChatEnabled=enabled;
-                    if(!enabled&&!manualChat)chat.Clear();
+            Heading(grid,L("AI 对白","AI dialogue"));
+            bool hasSavedKey=GeminiKey.Saved(GeminiKeyPath).Length>0;
+            var key=TextButton(hasSavedKey?L("API 密钥 · 已保存","API key · saved"):
+                L("输入 API 密钥…","Enter API key…"),"geminiApiKey",ManageGeminiKey);
+            AddCommand(grid,key);
+            var observe=SettingCheck(grid,"geminiObserve",L("AI 桌面评论","AI desktop commentary"),
+                options.GeminiObserve&&hasSavedKey,
+                L("启用后，Gemini 会分析前台窗口的缩小画面","When enabled, Gemini analyzes reduced images of the foreground window"),enabled=>{
+                    options.GeminiObserve=enabled;
+                    observingKey=null;
+                    nextRequest=0;
+                    ResetScreenDialogue();
+                    SetGeminiStatus(null);
                     if(!smoke)options.Save(Preferences);
                 });
+            observe.Enabled=hasSavedKey||smoke;
+            var help=new Label{Text=L("开启后，Gemini 会分析前台窗口的缩小画面。",
+                "When enabled, Gemini analyzes reduced images of the foreground window."),
+                AutoSize=true,Dock=DockStyle.Fill,Margin=new Padding(2,0,12,6)};
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));grid.Controls.Add(help,0,grid.RowCount++);
 
             SettingCheck(grid,"petChatVoice",L("对白语音","Dialogue voice"),options.ChatVoice,
                 L("按台词播放动物音节。关闭后仍显示文字。","Play animal syllables based on the line. Text stays visible when muted."),enabled=>{
@@ -43,7 +67,7 @@ namespace DeskTrio {
             var row=EvenColumns(2);
             row.Height=Math.Max(37,controls.Font.Height+18);
             row.ColumnStyles[0].Width=61;row.ColumnStyles[1].Width=39;
-            string title=L("聊天频率","Chat frequency");
+            string title=L("评论频率","Comment frequency");
             row.Controls.Add(new Label{Text=title,TextAlign=ContentAlignment.MiddleLeft,Dock=DockStyle.Fill},0,0);
             var frequency=new ComboBox{Name="chatFrequency",AccessibleName=title,DropDownStyle=ComboBoxStyle.DropDownList,
                 Anchor=AnchorStyles.Left|AnchorStyles.Right,Margin=new Padding(0,0,11,0)};
@@ -51,41 +75,25 @@ namespace DeskTrio {
             frequency.SelectedIndex=(int)options.Frequency;
             frequency.SelectedIndexChanged+=(s,e)=>{
                 options.Frequency=(ChatFrequency)frequency.SelectedIndex;
-                nextChatAt=lastChatAt+ChatPlayback.Cooldown(options.Frequency,.5);
+                nextScreenComment=clock.Elapsed.TotalSeconds+ChatPlayback.Cooldown(options.Frequency,.35);
                 if(!smoke)options.Save(Preferences);
             };
             row.Controls.Add(frequency,1,0);AddCommand(grid,row);
 
-            var preview=TextButton(L("预览聊天","Preview chat"),"chatPreview",PreviewChat);
-            preview.Enabled=geminiRequest==null&&pets.Exists(VisiblePet);
-            AddCommand(grid,preview);
-            bool hasSavedKey=GeminiKey.Saved(GeminiKeyPath).Length>0;
-            var key=TextButton(hasSavedKey?L("管理 Gemini API Key…","Manage Gemini API key…"):
-                L("添加 Gemini API Key…","Add Gemini API key…"),"geminiApiKey",ManageGeminiKey);
-            key.Enabled=geminiRequest==null;
-            AddCommand(grid,key);
-            var test=TextButton(L("用图片生成 Gemini 对白…","Generate Gemini dialogue from images…"),"geminiChatTest",StartGeminiChat);
-            test.Enabled=geminiRequest==null&&pets.Exists(VisiblePet);
-            AddCommand(grid,test);
-            var stop=TextButton(L("取消 Gemini 请求","Cancel Gemini request"),"geminiChatCancel",CancelGeminiChat);
-            if(geminiRequest!=null)AddCommand(grid,stop);
-            if(geminiStatus!=null)AddCommand(grid,new Label{Text=geminiStatus,AutoSize=true,Dock=DockStyle.Fill});
-        }
+            var hold=EvenColumns(2);
+            hold.Height=Math.Max(37,controls.Font.Height+18);
+            hold.Controls.Add(new Label{Text=L("说完后停留（秒）","Hold after typing (sec)"),
+                TextAlign=ContentAlignment.MiddleLeft,Dock=DockStyle.Fill},0,0);
+            var duration=new NumericUpDown{Name="chatHoldSeconds",Minimum=2,Maximum=12,Value=options.ChatHoldSeconds,
+                Anchor=AnchorStyles.Left|AnchorStyles.Right,Margin=new Padding(0,0,11,0)};
+            duration.ValueChanged+=(s,e)=>{
+                chat.HoldSeconds=options.ChatHoldSeconds=(int)duration.Value;
+                if(!smoke)options.Save(Preferences);
+            };
+            hold.Controls.Add(duration,1,0);AddCommand(grid,hold);
 
-        void PreviewChat(){
-            var speaker=pets.Find(p=>CanChat(p.Kind,true));
-            if(CanChat(PetKind.Crow,true)){
-                var lines=new System.Collections.Generic.List<ChatLine>{
-                    new ChatLine(PetKind.Crow,L("这儿挺宽敞的。","Plenty of room here.")),
-                    new ChatLine(PetKind.Crow,L("我把旁边那片也圈进来，就能建一个——","If I take that bit too, we could build a—"))
-                };
-                if(CanChat(PetKind.Rat,true))lines.Add(new ChatLine(PetKind.Rat,L("你先交房租。","Pay your rent first."),true));
-                BeginChat(lines.ToArray(),clock.Elapsed.TotalSeconds);
-                manualChat=true;
-            }else if(speaker!=null){
-                BeginChat(new[]{new ChatLine(speaker.Kind,L("听见了。我在。","Heard you. I'm here."))},clock.Elapsed.TotalSeconds);
-                manualChat=true;
-            }
+            geminiHint=new Label{Text=geminiStatus??"",AutoSize=true,Dock=DockStyle.Fill,Visible=geminiStatus!=null};
+            AddCommand(grid,geminiHint);
         }
 
         const string GeminiKeyPath=@"Software\DesktopTrio";
@@ -95,43 +103,144 @@ namespace DeskTrio {
                 if(dialog.ShowDialog(controls)!=DialogResult.OK)return;
                 try{
                     GeminiKey.Save(GeminiKeyPath,dialog.Value);
-                    geminiStatus=dialog.Value.Length==0?L("已删除此电脑保存的 Key。","Removed the key saved on this computer."):
-                        L("Gemini API Key 已保存在此电脑。","Gemini API key saved on this computer.");
+                    if(dialog.Value.Length==0){
+                        options.GeminiObserve=false;
+                        options.Save(Preferences);
+                    }
+                    observingKey=null;
+                    nextRequest=0;
+                    ResetScreenDialogue();
+                    geminiStatus=dialog.Value.Length==0?L("已删除此电脑保存的密钥。","Removed the key saved on this computer."):
+                        L("API 密钥已保存在此电脑。","API key saved on this computer.");
                 }catch(Exception error){
                     if(!(error is System.Security.Cryptography.CryptographicException||error is System.Security.SecurityException
                         ||error is UnauthorizedAccessException||error is IOException))throw;
-                    geminiStatus=L("无法更新本机的 Gemini API Key。","Could not update the saved Gemini API key.");
+                    geminiStatus=L("无法更新本机的 API 密钥。","Could not update the saved API key.");
                 }
             }
             BuildControls();
         }
 
-        void StartGeminiChat(){
-            if(geminiRequest!=null)return;
-            var cast=pets.FindAll(VisiblePet).ConvertAll(p=>p.Kind).ToArray();
-            if(cast.Length==0)return;
-            string defaultKey=GeminiKey.ForRequest(GeminiKeyPath);
-            using(var dialog=new GeminiChatDialog(defaultKey)){
-                if(dialog.ShowDialog(controls)!=DialogResult.OK)return;
-                string[] frames=dialog.Frames;
-                string key=dialog.ApiKey,context=dialog.SceneContext;
-                chat.Clear();
-                StopChatVoice();
-                geminiStarted=false;
-                geminiCancel=new CancellationTokenSource(TimeSpan.FromSeconds(22));
-                CancellationToken token=geminiCancel.Token;
-                bool english=Lang.English;geminiEnglish=english;
-                var queue=new ConcurrentQueue<ChatLine>();
-                geminiLines=queue;
-                geminiStatus=L("正在等待 Gemini…","Waiting for Gemini…");
-                geminiRequest=Task.Run(()=>GeminiChat.Request(key,frames,context,cast,english,queue.Enqueue,token));
-            }
+        void ResetScreenDialogue(bool finishVisibleTurn=false){
+            observedWindow=null;lastScreenFrame=null;lastSentFrame=null;openingPending=false;commentGlance=null;
+            if(finishVisibleTurn)CancelGeminiChat(false);
+            else EndDialoguePlayback();
         }
 
-        void CancelGeminiChat(){
+        void EndDialoguePlayback(){
+            CancelGeminiChat();
+            chat.Clear();PlantSpeaker();StopChatVoice();ClearChatDamage();
+        }
+
+        void ObserveGemini(double now){
+            if(!options.GeminiObserve||smoke||tugOwner!=null)return;
+            if(observingKey==null){
+                observingKey=GeminiKey.ForRequest(GeminiKeyPath);
+                if(observingKey.Length==0)SetGeminiStatus(L("先输入 API 密钥。","Enter an API key first."));
+            }
+            if(observingKey.Length==0)return;
+
+            if(now>=nextScreenPoll){
+                nextScreenPoll=now+.7;
+                var current=ScreenDialogueWindow.Current();
+                if(current==null){
+                    if(observedWindow!=null)ResetScreenDialogue(true);
+                }else if(!current.SameWindow(observedWindow)){
+                    ResetScreenDialogue(true);
+                    observedWindow=current;windowSince=now;nextCapture=now;
+                    openingPending=true;
+                }else if(!current.SameContent(observedWindow)){
+                    lastScreenFrame=null;lastSentFrame=null;nextCapture=now;commentGlance=null;
+                    CancelGeminiChat(false);
+                    observedWindow=current;
+                }
+            }
+
+            if(capture!=null&&capture.IsCompleted){
+                var frame=capture.GetAwaiter().GetResult();
+                capture=null;
+                if(frame!=null&&captureWindow.SameContent(observedWindow)&&captureWindow.StillActive()){
+                    var previous=now-lastFrameAt<=7&&captureWindow.SameContent(lastCapturedWindow)?lastScreenFrame:null;
+                    lastCapturedWindow=captureWindow;
+                    lastScreenFrame=frame;lastFrameAt=now;
+                    bool ready=geminiRequest==null&&chat.Current==null&&now>=nextRequest;
+                    bool changed=now>=nextScreenComment&&frame.ChangedFrom(lastSentFrame);
+                    if(ready&&(openingPending||changed))StartScreenDialogue(captureWindow,previous,frame,now);
+                }
+            }
+            if(observedWindow==null||capture!=null||geminiRequest!=null||chat.Current!=null||now<nextCapture
+                ||now-windowSince<.8||now<nextRequest)return;
+            if(!openingPending&&now+2<nextScreenComment)return;
+            if(!pets.Exists(p=>CanChat(p.Kind,true)))return;
+            nextCapture=now+2.2;
+            var target=observedWindow;
+            var reusable=target.SameContent(lastCapturedWindow)?lastScreenFrame:null;
+            captureWindow=target;
+            capture=Task.Run(()=>{
+                try{return target.Capture(reusable);}
+                catch(System.Runtime.InteropServices.ExternalException){return null;}
+                catch(ArgumentException){return null;}
+                catch(InvalidOperationException){return null;}
+            });
+        }
+
+        void StartScreenDialogue(ScreenDialogueWindow target,ScreenDialogueFrame previous,ScreenDialogueFrame frame,double now){
+            var cast=new System.Collections.Generic.List<PetKind>();
+            for(int i=0;i<4;i++){
+                var kind=(PetKind)((nextLead+i)%4);
+                if(CanChat(kind,true))cast.Add(kind);
+            }
+            if(cast.Count==0)return;
+            nextLead=((int)cast[0]+1)%4;
+            bool opening=openingPending;
+            openingPending=false;lastSentFrame=frame;
+            nextRequest=now+8;
+            nextScreenComment=now+ChatPlayback.Cooldown(options.Frequency,.35);
+            string[] frames=opening||previous==null||!frame.ChangedFrom(previous)
+                ?new[]{frame.Image}:new[]{previous.Image,frame.Image};
+            string context=target.App+(frame.RecentInput?"; recent mouse or keyboard activity.":".");
+            string key=observingKey;
+            var speakers=cast.ToArray();
+            pendingCast=0;
+            foreach(var speaker in speakers)pendingCast|=1<<(int)speaker;
+            geminiStarted=false;
+            Point center;
+            if(target.TryCenter(out center)){
+                Point local=PointToClient(center);
+                commentGlance=ChatPet(speakers[0]);glanceTarget=ToWorld(new V(local.X,local.Y));
+                glanceUntil=now+GeminiChat.FirstLineTimeout/1000.0;
+            }
+            var elapsed=Stopwatch.StartNew();
+            var deadline=new CancellationTokenSource(GeminiChat.FirstLineTimeout);
+            geminiCancel=deadline;
+            CancellationToken token=deadline.Token;
+            bool english=Lang.English;geminiEnglish=english;
+            var queue=new ConcurrentQueue<ChatLine>();
+            geminiLines=queue;
+            SetGeminiStatus(L("正在等待 Gemini…","Waiting for Gemini…"));
+            geminiRequest=Task.Run(()=>{
+                if(!target.StillActive())return 0;
+                bool hasFirstLine=false;
+                return GeminiChat.Request(key,frames,context,speakers,english,opening,line=>{
+                    if(!hasFirstLine){
+                        if(!GeminiChat.ContinueAfterFirstLine(deadline,elapsed.ElapsedMilliseconds))return;
+                        hasFirstLine=true;
+                    }
+                    if(!token.IsCancellationRequested)queue.Enqueue(line);
+                },token);
+            });
+        }
+
+        int pendingCast;
+        bool WaitingToSpeak(Pet pet){
+            return (pendingCast&(1<<(int)pet.Kind))!=0||chat.HasQueuedTurn(pet.Kind);
+        }
+
+        void CancelGeminiChat(bool clearPlayback=true){
+            pendingCast=0;
             if(geminiCancel==null)return;
             geminiCancel.Cancel();
-            if(geminiStarted){chat.Clear();StopChatVoice();}
+            if(clearPlayback&&geminiStarted){chat.Clear();StopChatVoice();}
         }
 
         void CheckGeminiChat(double now){
@@ -142,18 +251,20 @@ namespace DeskTrio {
                 while(geminiLines.TryDequeue(out line)){
                     if(!CanChat(line.Speaker,true))continue;
                     if(!geminiStarted){
+                        commentGlance=null;
                         BeginChat(new[]{line},now);
-                        geminiStarted=manualChat=true;
+                        geminiStarted=true;
                     }else chat.Append(line,now);
                 }
             }
             if(!geminiRequest.IsCompleted||!geminiLines.IsEmpty&&!geminiCancel.IsCancellationRequested)return;
-            var request=geminiRequest;geminiRequest=null;geminiLines=null;
+            var request=geminiRequest;geminiRequest=null;geminiLines=null;commentGlance=null;pendingCast=0;
             var cancel=geminiCancel;geminiCancel=null;
             try{
                 if(cancel.IsCancellationRequested){
                     if(request.IsFaulted){var ignored=request.Exception;}
-                    geminiStatus=L("Gemini 请求已取消或超时。","Gemini request canceled or timed out.");
+                    geminiStatus=geminiStarted||observedWindow==null?null:
+                        L("这次首句超过三秒，已跳过。","The first line missed the three-second window.");
                 }else{
                     request.GetAwaiter().GetResult();
                     geminiStatus=geminiStarted?null:L("这一组画面没有可播放的对白。","No playable dialogue for these frames.");
@@ -161,62 +272,67 @@ namespace DeskTrio {
             }catch(WebException error){
                 int status=0;
                 using(var response=error.Response as HttpWebResponse){if(response!=null)status=(int)response.StatusCode;}
-                geminiStatus=status==400||status==401||status==403?L("检查 Gemini API Key 和项目权限。","Check your Gemini API key and project access."):
+                double backoff=(status==502||status==503)?18:60;
+                nextRequest=Math.Max(nextRequest,now+backoff);
+                geminiStatus=status==400||status==401||status==403?L("检查 API 密钥和项目权限。","Check your API key and project access."):
                     status==429?L("Gemini 请求受限，请检查项目额度。","Gemini rate limit reached. Check project limits."):
+                    (status==502||status==503)?L("Gemini 暂时忙，请稍等。","Gemini is temporarily busy."):
                     L("Gemini 请求失败","Gemini request failed")+(status==0?".":" ("+status+").");
             }catch(Exception){
-                geminiStatus=L("Gemini 或所选图片未返回完整对白。","Gemini or the selected images did not provide complete dialogue.");
+                geminiStatus=L("Gemini 未返回完整对白。","Gemini did not return complete dialogue.");
             }finally{cancel.Dispose();}
-            if(ControlsOpen&&page==2)BuildControls();
+            SetGeminiStatus(options.GeminiObserve?geminiStatus:null);
+        }
+
+        void SetGeminiStatus(string value){
+            geminiStatus=value;
+            if(geminiHint==null||geminiHint.IsDisposed)return;
+            geminiHint.Text=value??"";
+            geminiHint.Visible=value!=null;
         }
 
         Pet ChatPet(PetKind kind){return pets.Find(p=>p.Kind==kind);}
         bool CanChat(PetKind kind,bool awake){
             Pet p=ChatPet(kind);
-            return p!=null&&VisiblePet(p)&&!p.Gripping&&!p.Carrying
+            return p!=null&&VisiblePet(p)&&p!=landingPet&&!p.Directed&&p.Job!=Job.Tug&&!p.Gripping&&!p.Carrying
                 &&(p.Act!=HabitatAct.RestInside&&p.Act!=HabitatAct.EnterHole&&p.Act!=HabitatAct.LeaveHole)
                 &&(!awake||p.Act!=HabitatAct.CatNap&&p.Act!=HabitatAct.NestRest&&p.Act!=HabitatAct.Doze)
                 &&ClientRectangle.Contains(Point.Round(ToPixel(p.Pos).Point));
         }
 
-        bool manualChat;
+        Pet stoppedSpeaker;
+        bool IsSpeaking(Pet pet){return chat.Current!=null&&chat.Current.Speaker==pet.Kind;}
+        void PlantSpeaker(){
+            Pet speaker=chat.Current==null?null:ChatPet(chat.Current.Speaker);
+            if(stoppedSpeaker==speaker)return;
+            stoppedSpeaker=speaker;
+            if(speaker==null)return;
+            speaker.PlayHop=0;
+            foreach(var foot in speaker.Feet){
+                foot.Origin=foot.Pos;foot.Age=-1;foot.Lift=0;
+            }
+        }
+
         void BeginChat(ChatLine[] lines,double now){
-            if(!Lang.English&&soundEnabled&&options.ChatVoice)HanSpeech.WarmUp();
-            chat.Play(lines,now);chatEnglish=Lang.English;lastChatAt=now;
-            nextChatAt=now+ChatPlayback.Cooldown(options.Frequency,chatRandom.NextDouble());
+            if(!Lang.English&&options.ChatVoice)HanSpeech.WarmUp();
+            chat.HoldSeconds=options.ChatHoldSeconds;
+            chat.Play(lines,now);chatEnglish=Lang.English;PlantSpeaker();
         }
 
         void TickChat(double now){
+            if(!options.GeminiObserve&&geminiRequest==null&&chat.Current==null&&commentGlance==null)return;
+            ObserveGemini(now);
             CheckGeminiChat(now);
-            if(chat.Current!=null){
+            ChatLine beforeTick=chat.Current;
+            if(beforeTick!=null){
                 if(chatEnglish!=Lang.English)chat.Clear();
-                else chat.Tick(now,kind=>CanChat(kind,true));
-                if(chat.Current==null)manualChat=false;
+                else chat.Tick(now,kind=>CanChat(kind,true),geminiCancel!=null&&!geminiCancel.IsCancellationRequested);
             }
-            if(now>=nextChatEventCheck){
-                nextChatEventCheck=now+.2;
-                foreach(var pet in pets){
-                    int index=(int)pet.Kind;var previous=observedActs[index];
-                    observedActs[index]=pet.Act;
-                    if(!options.ChatEnabled||now<nextChatAt||geminiRequest!=null||chat.Current!=null||!CanChat(pet.Kind,true))continue;
-                    if(previous==HabitatAct.NestRest&&pet.Act==HabitatAct.None){
-                        BeginChat(new[]{new ChatLine(PetKind.Crow,L("这块得再压一下。","That bit needs pressing down.")),
-                            new ChatLine(PetKind.Crow,L("算了。今晚不刮风吧？","Eh. It's not windy tonight, right?"))},now);
-                    }else if(previous!=pet.Act&&pet.Act==HabitatAct.Unbury){
-                        var rat=ChatPet(PetKind.Rat);
-                        if(CanChat(PetKind.Rat,true)&&(rat.Pos-pet.Pos).Length<85)
-                            BeginChat(new[]{new ChatLine(PetKind.Dog,L("我记得就在这儿。","Pretty sure it's here.")),
-                                new ChatLine(PetKind.Rat,L("你踩着呢。","You're standing on it."))},now);
-                        else BeginChat(new[]{new ChatLine(PetKind.Dog,L("我记得就在这儿。","Pretty sure it's here."))},now);
-                    }else if(pet.Act==HabitatAct.None&&previous==HabitatAct.LeaveHole){
-                        var crow=ChatPet(PetKind.Crow);
-                        if(CanChat(PetKind.Crow,true)&&(crow.Pos-pet.Pos).Length<85)
-                            BeginChat(new[]{new ChatLine(PetKind.Crow,L("哎，出来了。","Oh, you're out.")),
-                                new ChatLine(PetKind.Crow,L("我刚刚想到一个特别好的扩建方案——","I've got a really good idea for an extension—")),
-                                new ChatLine(PetKind.Rat,L("我没请你。","I didn't invite you."),true)},now);
-                    }
-                }
+            if(chat.Popped&&chat.Current!=beforeTick&&!currentChatBox.IsEmpty){
+                popBox=currentChatBox;
+                popAt=now;
             }
+            PlantSpeaker();
             PetKind? interrupted=chat.InterruptedSpeaker;
             if(interrupted.HasValue&&chat.Age(now)<.65){
                 var listener=ChatPet(interrupted.Value);
@@ -226,44 +342,132 @@ namespace DeskTrio {
                     if(direction.Length>1)listener.Head=Math.Atan2(direction.Y/Pet.K,direction.X);
                 }
             }
+            if(commentGlance!=null){
+                if(now>=glanceUntil||!CanChat(commentGlance.Kind,true))commentGlance=null;
+                else {
+                    V direction=glanceTarget-commentGlance.Pos;
+                    if(direction.Length>5){
+                        double aim=Math.Atan2(direction.Y/Pet.K,direction.X);
+                        commentGlance.Head+=Pet.Clamp(Pet.Wrap(aim-commentGlance.Head),-.22,.22);
+                    }
+                }
+            }
             TickChatVoice(now);
-            RefreshChatDamage();
+            RefreshChatDamage(now);
         }
+
+        Rectangle currentChatBox,previousChatBox,popBox;
+        double popAt;
+        const double ChatPopSeconds=.23;
+        string drawnChatText,drawnPreviousText;
+        int currentChatTail,previousChatTail;
+        PetKind drawnSpeaker,drawnPreviousSpeaker;
 
         void ClearChatDamage(){
-            if(!chatDamage.IsEmpty){Invalidate(chatDamage);chatDamage=Rectangle.Empty;}
+            if(!chatDamage.IsEmpty)Invalidate(chatDamage);
+            chatDamage=currentChatBox=previousChatBox=popBox=Rectangle.Empty;
+            drawnChatText=drawnPreviousText=null;
         }
 
-        Rectangle BubbleBox(ChatLine line,int offset){
-            var pet=ChatPet(line.Speaker);
-            Point at=Point.Round(ToPixel(pet.Pos).Point);
-            Size size=pixelChat.SizeFor(line.Text,Math.Min(366,Math.Max(30,ClientSize.Width-12)));
+        Rectangle BubbleBox(PetKind speaker,string shown,bool old,bool growing,bool paired){
+            Point at=Point.Round(ToPixel(ChatPet(speaker).Pos).Point);
+            int width=growing?ClientSize.Width*72/100:Math.Min(480,Math.Max(332,ClientSize.Width*36/100));
+            int widest=paired?(ClientSize.Width-28)/2:ClientSize.Width-16;
+            Size size=pixelChat.SizeFor(shown,Math.Max(40,Math.Min(width,widest)),Math.Max(44,ClientSize.Height-20),old);
             int x=Math.Max(6,Math.Min(at.X-size.Width/2,ClientSize.Width-size.Width-6));
-            int y=at.Y-27*magnification-offset-size.Height;
-            if(y<5)y=Math.Min(Math.Max(5,ClientSize.Height-size.Height-6),at.Y+12+offset);
-            return new Rectangle(new Point(x,y),size);
+            int y=at.Y-27*magnification-size.Height;
+            if(y<5)y=Math.Min(Math.Max(5,ClientSize.Height-size.Height-8),at.Y+12);
+            return new Rectangle(x,y,size.Width,size.Height);
         }
 
-        void RefreshChatDamage(){
-            ClearChatDamage();
-            if(chat.Current==null)return;
-            Rectangle primary=BubbleBox(chat.Current,0);
-            chatDamage=chat.Previous==null?primary:Rectangle.Union(primary,BubbleBox(chat.Previous,primary.Height+4));
+        Rectangle ArrangePrevious(ref Rectangle current){
+            if(chat.Previous==null||!VisiblePet(ChatPet(chat.Previous.Speaker)))return Rectangle.Empty;
+            Rectangle previous=BubbleBox(chat.Previous.Speaker,chat.PreviousText,true,false,true);
+            Rectangle clearance=current;clearance.Inflate(4,9);
+            if(!clearance.IntersectsWith(previous))return previous;
+            int above=clearance.Top-previous.Height-4;
+            int below=clearance.Bottom+4;
+            if(above>=5)previous.Y=above;
+            else if(below+previous.Height<=ClientSize.Height-7)previous.Y=below;
+            else if(clearance.Left-previous.Width-4>=6)previous.X=clearance.Left-previous.Width-4;
+            else if(clearance.Right+previous.Width+4<=ClientSize.Width-6)previous.X=clearance.Right+4;
+            else{
+                int middle=ClientSize.Width/2;
+                bool previousLeft=ChatPet(chat.Previous.Speaker).Pos.X<=ChatPet(chat.Current.Speaker).Pos.X;
+                int previousMin=previousLeft?6:middle+6,previousMax=previousLeft?middle-6:ClientSize.Width-6;
+                int currentMin=previousLeft?middle+6:6,currentMax=previousLeft?ClientSize.Width-6:middle-6;
+                previous.X=Math.Max(previousMin,Math.Min(previous.X,previousMax-previous.Width));
+                current.X=Math.Max(currentMin,Math.Min(current.X,currentMax-current.Width));
+            }
+            return previous;
+        }
+
+        int BubbleTail(PetKind speaker,Rectangle box){
+            Point at=Point.Round(ToPixel(ChatPet(speaker).Pos).Point);
+            return box.Bottom<at.Y&&at.X>=box.Left&&at.X<box.Right?at.X-box.Left:int.MinValue;
+        }
+
+        Rectangle ChatPopDamage(){
+            if(popBox.IsEmpty)return Rectangle.Empty;
+            Rectangle box=popBox;box.Inflate(16,16);return box;
+        }
+
+        void RefreshChatDamage(double now){
+            if(chat.Current==null){ClearChatDamage();return;}
+            bool wasPopping=!popBox.IsEmpty;
+            if(now-popAt>=ChatPopSeconds)popBox=Rectangle.Empty;
+            string shown=chat.ShownText(now);
+            PetKind speaker=chat.Current.Speaker;
+            bool paired=chat.Previous!=null&&VisiblePet(ChatPet(chat.Previous.Speaker));
+            Rectangle current=BubbleBox(speaker,shown,false,chat.Growing,paired);
+            Rectangle previous=ArrangePrevious(ref current);
+            PetKind prior=previous.IsEmpty?speaker:chat.Previous.Speaker;
+            int tail=BubbleTail(speaker,current);
+            int oldTail=previous.IsEmpty||prior==speaker?int.MinValue:BubbleTail(prior,previous);
+            string oldText=previous.IsEmpty?null:chat.PreviousText;
+            if(!wasPopping&&current==currentChatBox&&previous==previousChatBox
+                &&tail==currentChatTail&&oldTail==previousChatTail&&shown==drawnChatText&&oldText==drawnPreviousText
+                &&speaker==drawnSpeaker&&prior==drawnPreviousSpeaker)return;
+            if(!chatDamage.IsEmpty)Invalidate(chatDamage);
+            chatDamage=previous.IsEmpty?current:Rectangle.Union(current,previous);
+            if(!popBox.IsEmpty)chatDamage=Rectangle.Union(chatDamage,ChatPopDamage());
             chatDamage.Inflate(2,8);
             Invalidate(chatDamage);
+            currentChatBox=current;previousChatBox=previous;
+            drawnChatText=shown;drawnPreviousText=oldText;
+            currentChatTail=tail;previousChatTail=oldTail;
+            drawnSpeaker=speaker;drawnPreviousSpeaker=prior;
         }
 
-        void DrawChat(Graphics g,double now){
-            if(chat.Current==null||paused||editing||placing!=null||pressedPet!=null)return;
-            var old=g.Save();
-            g.ResetTransform();
-            var current=chat.Current;
-            var box=BubbleBox(current,0);
-            var at=Point.Round(ToPixel(ChatPet(current.Speaker).Pos).Point);
-            if(chat.Previous!=null)pixelChat.Draw(g,BubbleBox(chat.Previous,box.Height+4),chat.Previous.Text,true,int.MinValue);
-            pixelChat.Draw(g,box,chat.ShownText(now),false,box.Bottom<at.Y?at.X-box.Left:int.MinValue);
-            g.Restore(old);
+
+        void DrawChatPop(Graphics g,double now){
+            if(popBox.IsEmpty)return;
+            double travel=Pet.Clamp((now-popAt)/ChatPopSeconds,0,1);
+            int offset=4+(int)(10*travel);
+            int size=2+(int)(4*(1-travel));
+            using(var ink=new SolidBrush(Color.FromArgb((int)(225*(1-travel)),208,190,134))){
+                for(int i=1;i<4;i++){
+                    int x=popBox.Left+i*popBox.Width/4,y=popBox.Top+i*popBox.Height/4;
+                    g.FillRectangle(ink,x,popBox.Top-offset,size,size);
+                    g.FillRectangle(ink,x,popBox.Bottom+offset,size,size);
+                    g.FillRectangle(ink,popBox.Left-offset,y,size,size);
+                    g.FillRectangle(ink,popBox.Right+offset,y,size,size);
+                }
+            }
         }
+
+        void DrawChat(Graphics g,double now,Rectangle clip){
+            if(chat.Current==null||currentChatBox.IsEmpty||paused||editing||placing!=null||pressedPet!=null)return;
+            if(!chatDamage.IntersectsWith(clip))return;
+            var state=g.Save();
+            g.ResetTransform();
+            DrawChatPop(g,now);
+            if(!previousChatBox.IsEmpty)
+                pixelChat.Draw(g,previousChatBox,drawnPreviousSpeaker,true,previousChatTail);
+            pixelChat.Draw(g,currentChatBox,drawnSpeaker,false,currentChatTail);
+            g.Restore(state);
+        }
+
 
         void StopChatVoice(){
             if(speakingLine==null)return;
@@ -274,7 +478,7 @@ namespace DeskTrio {
         }
 
         void TickChatVoice(double now){
-            if(!soundEnabled||!options.ChatVoice||chat.Current==null){StopChatVoice();return;}
+            if(!options.ChatVoice||chat.Current==null){StopChatVoice();return;}
             if(speakingLine!=chat.Current){
                 StopChatVoice();
                 speakingLine=chat.Current;
@@ -288,44 +492,74 @@ namespace DeskTrio {
         }
 
         void CheckChatControls(){
-            CreateControlWindow();
-            page=2;
-            BuildControls();
-            if(controls.Controls.Find("petChatVoice",true).Length!=1||controls.Controls.Find("geminiChatTest",true).Length!=1
-                ||controls.Controls.Find("geminiApiKey",true).Length!=1)
-                throw new InvalidOperationException("Gemini chat settings are missing");
-            var field=(ComboBox)controls.Controls.Find("chatFrequency",true)[0];
-            if(field.Items.Count!=3||field.SelectedIndex!=1)throw new InvalidOperationException("Chat frequency defaults");
-            foreach(int level in new[]{0,2,1}){
-                field.SelectedIndex=level;
-                if((int)options.Frequency!=level)throw new InvalidOperationException("Chat frequency setting not applied");
-            }
             int oldMask=visibleMask;
+            ShowControls(null,Bounds.Location);
             try{
+                page=2;BuildControls();
+                foreach(var name in new[]{"geminiObserve","geminiApiKey","petChatVoice","chatHoldSeconds","chatFrequency",
+                    "allowPetDrag","allowMouseGrab","animalCallCrow","animalCallDog","animalCallCat","animalCallRat"})
+                    if(controls.Controls.Find(name,true).Length!=1)throw new InvalidOperationException("Missing setting: "+name);
+                foreach(var name in new[]{"geminiChatTest","chatPreview","petChatEnabled"})
+                    if(controls.Controls.Find(name,true).Length!=0)throw new InvalidOperationException("Unexpected extra chat control");
+                var observe=(CheckBox)controls.Controls.Find("geminiObserve",true)[0];
+                if(observe.Checked||options.GeminiObserve)throw new InvalidOperationException("Observation must be off by default");
+                observe.Checked=true;
+                ObserveGemini(100);
+                if(!options.GeminiObserve||capture!=null||geminiRequest!=null)
+                    throw new InvalidOperationException("Isolated UI smoke must never capture or call the API");
+                observe.Checked=false;
+                if(options.GeminiObserve)throw new InvalidOperationException("Observation switch did not turn off");
+
+                var hold=(NumericUpDown)controls.Controls.Find("chatHoldSeconds",true)[0];
+                hold.Value=8;
+                if(options.ChatHoldSeconds!=8||chat.HoldSeconds!=8)throw new InvalidOperationException("Dialogue hold setting not applied");
+                var frequency=(ComboBox)controls.Controls.Find("chatFrequency",true)[0];
+                if(frequency.Items.Count!=3)throw new InvalidOperationException("Expected low, medium and high");
+                frequency.SelectedIndex=2;
+                if(options.Frequency!=ChatFrequency.High)throw new InvalidOperationException("Dialogue frequency not applied");
                 visibleMask=(1<<(int)PetKind.Crow)|(1<<(int)PetKind.Rat);
-                PreviewChat();
-                if(chat.Current==null||chat.Current.Speaker!=PetKind.Crow)throw new InvalidOperationException("Chat preview did not start");
-                string capture=Environment.GetEnvironmentVariable("DESKTOP_PETS_SMOKE_CHAT_CAPTURE");
-                if(!string.IsNullOrEmpty(capture)){
-                    controls.Name="ChatSettingsSmoke";
-                    controls.ShowInTaskbar=false;
-                    controls.Location=new Point(-23000,-23000);
-                    controls.Show();controls.PerformLayout();controls.Update();
-                    using(var image=new Bitmap(controls.Width,controls.Height)){
-                        controls.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
-                        image.Save(capture,System.Drawing.Imaging.ImageFormat.Png);
-                    }
-                    string bubble=Path.Combine(Path.GetDirectoryName(capture),"pixel-bubble-preview.png");
-                    double now=clock.Elapsed.TotalSeconds;
-                    chat.Play(new[]{new ChatLine(PetKind.Crow,"再长，它就自己走了。"),new ChatLine(PetKind.Rat,"先管好你那张嘴。",true)},now-.40);
-                    using(var image=new Bitmap(Width,Height)){
-                        DrawToBitmap(image,ClientRectangle);
-                        image.MakeTransparent(Color.Magenta);
-                        image.Save(bubble,System.Drawing.Imaging.ImageFormat.Png);
-                    }
+                double now=clock.Elapsed.TotalSeconds;
+                var lead=residentCrow;
+                double originalHead=lead.Head;
+                commentGlance=lead;glanceTarget=lead.Pos+new V(0,28);
+                glanceUntil=now+GeminiChat.FirstLineTimeout/1000.0;
+                TickChat(now+.10);
+                if(Math.Abs(Pet.Wrap(lead.Head-originalHead))<.05||commentGlance!=lead)
+                    throw new InvalidOperationException("The waiting pet does not visibly start turning");
+                TickChat(now+2.98);
+                if(commentGlance!=lead)throw new InvalidOperationException("The glance ended before the response window");
+                TickChat(now+3.02);
+                if(commentGlance!=null||chat.Current!=null)throw new InvalidOperationException("A timed-out glance must settle without speaking");
+                lead.Head=originalHead;
+                BeginChat(new[]{new ChatLine(PetKind.Crow,"再长一点就能自己走了。"),
+                    new ChatLine(PetKind.Rat,"你先把它放下。",true)},now-.4);
+                if(!IsSpeaking(lead)||Available(lead)||lead.Feet.Any(foot=>foot.Age>=0||foot.Lift!=0))
+                    throw new InvalidOperationException("The speaking pet must stop with its feet planted");
+                TickChat(now+.50);
+                TickChat(now+1.20);
+                var rat=ChatPet(PetKind.Rat);
+                if(!IsSpeaking(rat)||IsSpeaking(lead)||!Available(lead)||previousChatBox.IsEmpty)
+                    throw new InvalidOperationException("Only the current speaker stops, while the previous bubble stays visible");
+                using(var image=new Bitmap(Width,Height))DrawToBitmap(image,ClientRectangle);
+
+                page=0;BuildControls();
+                if(controls.Controls.Find("actionsCrow",true).Length!=1||
+                    controls.Controls.Find("actionsRat",true).Length!=1||
+                    controls.Controls.Find("actionsDog",true).Length!=0)
+                    throw new InvalidOperationException("Only visible actors should have action groups");
+                SetVisible(pets.Find(member=>member.Kind==PetKind.Rat),false);
+                BuildControls();
+                if(controls.Controls.Find("actionsCrow",true).Length!=1||controls.Controls.Find("actionsRat",true).Length!=0)
+                    throw new InvalidOperationException("Hiding mouse removed the wrong group");
+                foreach(var name in new[]{"geminiObserve","geminiApiKey","petChatVoice","chatHoldSeconds","chatFrequency"})
+                    if(controls.Controls.Find(name,true).Length!=0)throw new InvalidOperationException("AI controls must be in Settings");
+                using(var menu=new ContextMenuStrip()){
+                    AddActions(menu.Items,residentCrow);
+                    if(menu.Items.Count!=4)throw new InvalidOperationException("Unexpected duplicate action rows");
                 }
             }finally{
-                chat.Clear();manualChat=false;visibleMask=oldMask;controls.Dispose();page=0;
+                ResetScreenDialogue();visibleMask=oldMask;options.Frequency=ChatFrequency.Medium;
+                options.ChatHoldSeconds=ChatPlayback.DefaultHoldSeconds;page=0;controls.Hide();
             }
         }
     }
@@ -336,21 +570,21 @@ namespace DeskTrio {
         static string L(string zh,string en){return Lang.English?en:zh;}
 
         public GeminiKeyDialog(bool hasSavedKey){
-            Text=L("Gemini API Key","Gemini API key");
+            Text=L("API 密钥","API key");
             StartPosition=FormStartPosition.CenterParent;
             FormBorderStyle=FormBorderStyle.FixedDialog;
             MaximizeBox=MinimizeBox=false;ShowInTaskbar=false;
             ClientSize=new Size(475,158);Font=new Font("Microsoft YaHei UI",10);
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1};
             Controls.Add(layout);
-            layout.Controls.Add(new Label{Text=L("可使用你在 Google AI Studio 创建的 Key。保存后由当前 Windows 用户加密保管。",
-                "Use a key created in Google AI Studio. Windows encrypts it for your current user."),AutoSize=true,MaximumSize=new Size(440,0)});
+            layout.Controls.Add(new Label{Text=L("在这里输入 API 密钥。当前服务使用 Google AI Studio 的密钥，Windows 会为你加密保存。",
+                "Enter your API key here. The current service uses Google AI Studio keys, encrypted by Windows."),AutoSize=true,MaximumSize=new Size(440,0)});
             field=new TextBox{Dock=DockStyle.Top,UseSystemPasswordChar=true,MaxLength=512};
             layout.Controls.Add(field);
             var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
             var save=new Button{AutoSize=true,Text=L("保存","Save"),DialogResult=DialogResult.OK,Enabled=false};
             var cancel=new Button{AutoSize=true,Text=L("取消","Cancel"),DialogResult=DialogResult.Cancel};
-            var remove=new Button{AutoSize=true,Text=L("删除已保存的 Key","Remove saved key"),Visible=hasSavedKey};
+            var remove=new Button{AutoSize=true,Text=L("删除已保存的密钥","Remove saved key"),Visible=hasSavedKey};
             remove.Click+=(s,e)=>{field.Clear();DialogResult=DialogResult.OK;};
             field.TextChanged+=(s,e)=>save.Enabled=Value.Length>0;
             buttons.Controls.AddRange(new Control[]{save,cancel,remove});layout.Controls.Add(buttons);
@@ -358,51 +592,4 @@ namespace DeskTrio {
         }
     }
 
-    sealed class GeminiChatDialog:Form {
-        readonly TextBox apiKey,sceneContext;
-        readonly Button generate;
-        public string[] Frames {get;private set;}
-        public string ApiKey {get {return apiKey.Text.Trim();}}
-        public string SceneContext {get {return sceneContext.Text;}}
-        static string L(string zh,string en){return Lang.English?en:zh;}
-
-        public GeminiChatDialog(string defaultKey){
-            Text=L("用图片生成 Gemini 4 Hydrogen 对白","Generate Gemini 4 Hydrogen dialogue from images");
-            StartPosition=FormStartPosition.CenterParent;MinimumSize=new Size(480,355);ClientSize=new Size(505,325);
-            MaximizeBox=MinimizeBox=false;ShowInTaskbar=false;Font=new Font("Microsoft YaHei UI",10);
-            var pad=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(13),ColumnCount=1,AutoScroll=true};
-            Controls.Add(pad);
-            string intro=L("选 1–5 张演示图片。按文件名排序（例如 01、02、03）。点生成后，所选图片及说明会发给 Gemini。",
-                "Choose 1–5 demo images. They are sorted by filename (01, 02, 03). Generate sends the chosen images and context to Gemini.");
-            var info=new Label{Text=intro,AutoSize=true,MaximumSize=new Size(468,0),Margin=new Padding(3,3,3,10)};
-            pad.Controls.Add(info);
-            var browse=new Button{Text=L("选择图片…","Choose images…"),AutoSize=true};
-            var selection=new Label{Text=L("尚未选择","No images selected"),AutoSize=true};
-            browse.Click+=(s,e)=>{
-                using(var open=new OpenFileDialog{Multiselect=true,CheckFileExists=true,Filter="Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"}){
-                    if(open.ShowDialog(this)!=DialogResult.OK)return;
-                    if(open.FileNames.Length>5){selection.Text=L("一次最多选择 5 张。","Pick up to 5 images.");Frames=null;}
-                    else{
-                        Frames=open.FileNames;
-                        Array.Sort(Frames,(a,b)=>StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(a),Path.GetFileName(b)));
-                        selection.Text=Frames.Length+L(" 张图片已选择"," images selected");
-                    }
-                    ValidateInput();
-                }
-            };
-            pad.Controls.Add(browse);pad.Controls.Add(selection);
-            pad.Controls.Add(new Label{Text=L("Gemini API Key（在此处改动仅用于本次）","Gemini API key (edits here apply only once)"),AutoSize=true});
-            apiKey=new TextBox{Dock=DockStyle.Top,UseSystemPasswordChar=true,MaxLength=512,
-                Text=defaultKey??""};
-            pad.Controls.Add(apiKey);apiKey.TextChanged+=(s,e)=>ValidateInput();
-            pad.Controls.Add(new Label{Text=L("这段画面里的操作（选填）","Operations shown in these frames (optional)"),AutoSize=true});
-            sceneContext=new TextBox{Dock=DockStyle.Top,Multiline=true,Height=51,MaxLength=500};pad.Controls.Add(sceneContext);
-            var buttons=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
-            generate=new Button{AutoSize=true,Text=L("生成对白","Generate dialogue"),DialogResult=DialogResult.OK};
-            var cancel=new Button{AutoSize=true,Text=L("取消","Cancel"),DialogResult=DialogResult.Cancel};
-            buttons.Controls.Add(generate);buttons.Controls.Add(cancel);pad.Controls.Add(buttons);
-            AcceptButton=generate;CancelButton=cancel;ValidateInput();
-        }
-        void ValidateInput(){generate.Enabled=Frames!=null&&Frames.Length>0&&ApiKey.Length>0;}
-    }
 }

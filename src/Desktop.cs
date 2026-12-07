@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Collections.Generic;
@@ -15,7 +15,8 @@ namespace DeskTrio {
         readonly Painter paint=new Painter();
         readonly PaperArt paperArt=new PaperArt();
         Pet menuPet;
-        double nextTwig=27,nextCaw=18;
+        double nextTwig=27,nextAnyPetCall=12;
+        readonly double[] nextPetCalls={31,22,18,26};
         Task<DesktopFind> iconScan;Task<DesktopFind> bedScan;
         Point? previousForageIcon;
         readonly NestMemory nestMemory;
@@ -53,7 +54,8 @@ namespace DeskTrio {
         MouseButtons menuButtons;
         readonly List<Pet> pets=new List<Pet>();
         readonly HashSet<Pet> commanded=new HashSet<Pet>();
-        bool Available(Pet p){return VisiblePet(p)&&!commanded.Contains(p);}
+        bool FreeToAct(Pet p){return VisiblePet(p)&&p!=landingPet&&!commanded.Contains(p);}
+        bool Available(Pet p){return FreeToAct(p)&&!IsSpeaking(p)&&!WaitingToSpeak(p);}
         readonly Dictionary<Pet,Paper> attached=new Dictionary<Pet,Paper>();
         readonly List<Paper> papers=new List<Paper>();
         readonly NotifyIcon tray=new NotifyIcon();
@@ -88,9 +90,18 @@ namespace DeskTrio {
         void ReleasePointer(){
             if(tugOwner!=null)tugOwner.GripResistance=0;grip.Reset();
         }
+        void CancelUnavailablePointer(){
+            CancelTug();
+            pointerAnchor=null;
+            double retry=playTime+.8;
+            tugCooldown=Math.Max(tugCooldown,retry);
+            nextNotice=retry;
+        }
         void PullPointer(Pet pet,double now){
-            var cursor=Cursor.Position;
-            if(Cursor.Clip!=SystemInformation.VirtualScreen||!Bounds.Contains(cursor)){CancelTug();return;}
+            Point cursor;
+            if(!GetCursorPos(out cursor)||Cursor.Clip!=SystemInformation.VirtualScreen||!Bounds.Contains(cursor)){
+                CancelUnavailablePointer();return;
+            }
             if(!grip.Held){
                 grip.Begin(cursor,now);gripDeadline=now+TugResponse.HoldSeconds+.15;
                 using(var graphics=CreateGraphics())gripDpi=Math.Max(1,graphics.DpiX/96.0);
@@ -101,7 +112,8 @@ namespace DeskTrio {
             }
             pet.GripResistance=grip.Resistance;
             next=new Point((int)Pet.Clamp(next.X,Left,Right-1),(int)Pet.Clamp(next.Y,Top,Bottom-1));
-            Cursor.Position=next;grip.DidWrite(next);
+            if(!SetCursorPos(next.X,next.Y)){CancelUnavailablePointer();return;}
+            grip.DidWrite(next);
         }
         int magnification=2,visibleMask=1<<(int)PetKind.Crow;
         Size shelfSize=new Size(264,168);
@@ -176,6 +188,8 @@ namespace DeskTrio {
                 yard.Cancel(p);
                 DirtyMarks(p);visibleMask&=~bit;DropPaperOnScreen(p);
                 if(tugOwner==p)CancelTug();
+                if(p==pressedPet||p==placing){ignoreMouseUp=true;EndPlacement();}
+                if(p==landingPet){Invalidate(PlacementBox(p));landingPet=null;}
                 p.Stop();p.Marks.Clear();p.Particles.Clear();
                 paint.ReleaseAtlas(p.Kind);
                 if(p==residentCrow)PutNestAway(p);
@@ -200,6 +214,8 @@ namespace DeskTrio {
             SavePreferences();Invalidate();
         }
         [DllImport("user32.dll")]static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")]static extern bool GetCursorPos(out Point point);
+        [DllImport("user32.dll")]static extern bool SetCursorPos(int x,int y);
         protected override bool ShowWithoutActivation{get{return true;}}
         protected override CreateParams CreateParams{get{var c=base.CreateParams;c.ExStyle|=0x08000000|0x80;return c;}}
         internal static string PhotosPath(string root){return Path.Combine(root,"photos");}
@@ -250,7 +266,6 @@ namespace DeskTrio {
                     ((ControlWindow)controls).FinishTrayOpen();
                 }));
             };
-            tapTest.Tick+=(s,e)=>{sounds.Preview(clock.Elapsed.TotalSeconds);if(--testTaps<=0)tapTest.Stop();};
             menu.Opening+=(s,e)=>{CancelTug();PopulateMenu(menuPet);e.Cancel=false;};
             menu.Opened+=(s,e)=>menuButtons=Control.MouseButtons;
             menu.Closed+=(s,e)=>menuPet=null;
@@ -266,18 +281,10 @@ namespace DeskTrio {
                 dragging=yard.Items.FindLast(item=>(item.Pos-at).Length<12);
                 if(dragging!=null){yard.Release(dragging);dragging.Velocity=new V();Capture=true;return;}
                 pressedPet=Closest(at);
-                if(pressedPet!=null){pressAt=e.Location;pointerOffset=pressedPet.Pos-at;Capture=true;}
+                if(pressedPet!=null){pressAt=PointToScreen(e.Location);pointerOffset=pressedPet.Pos-at;Capture=true;}
             };
             MouseMove+=(s,e)=>{
-                if(pressedPet!=null){
-                    Size size=SystemInformation.DragSize;
-                    var clickArea=new Rectangle(pressAt.X-size.Width/2,pressAt.Y-size.Height/2,size.Width,size.Height);
-                    if(!clickArea.Contains(e.Location)){
-                        if(options.AllowPetDrag)BeginPlacement(pressedPet);
-                        else{ignoreMouseUp=true;EndPlacement();return;}
-                    }
-                }
-                if(placing!=null){MovePet(placing,ToWorld(new V(e.X,e.Y))+pointerOffset);return;}
+                if(PetPointerActive){TrackPetPointer(PointToScreen(e.Location));return;}
                 if(draggingNest){
                     Invalidate(ScaledBox(nestDragCenter,-35,-26,71,54));
                     nestDragCenter=Pet.Keep(ToWorld(new V(e.X,e.Y))+nestDragOffset,WorldSize);
@@ -286,12 +293,11 @@ namespace DeskTrio {
                 if(dragging==null)return;DirtyItem(dragging.Pos);
                 dragging.Pos=Pet.Keep(ToWorld(new V(e.X,e.Y)),WorldSize);DirtyItem(dragging.Pos);
             };
-            MouseCaptureChanged+=(s,e)=>{if(!Capture&&draggingNest)FinishNestDrag();if(!Capture)EndPlacement();if(!Capture&&dragging!=null){dragging.Wait=.35;dragging=null;}};
+            MouseCaptureChanged+=(s,e)=>{if(!Capture&&draggingNest)FinishNestDrag();if(!Capture&&dragging!=null){dragging.Wait=.35;dragging=null;}};
             MouseUp+=(s,e)=>{
                 if(draggingNest){FinishNestDrag();return;}
                 if(e.Button==MouseButtons.Left){
-                    if(placing!=null)MovePet(placing,ToWorld(new V(e.X,e.Y))+pointerOffset);
-                    EndPlacement();
+                    if(FinishPetPointer(PointToScreen(e.Location)))return;
                     if(ignoreMouseUp){ignoreMouseUp=false;return;}
                 }
                 if(dragging!=null){dragging.Wait=.35;dragging=null;Capture=false;return;}
@@ -299,7 +305,6 @@ namespace DeskTrio {
                 if(yard.Items.Exists(item=>(item.Pos-ToWorld(new V(e.X,e.Y))).Length<12)&&e.Button==MouseButtons.Left)return;
                 Pet p=Closest(ToWorld(new V(e.X,e.Y)));if(p==null)return;
                 if(e.Button==MouseButtons.Right)ShowControls(p,PointToScreen(e.Location));
-                if(e.Button==MouseButtons.Left&&p.Job!=Job.Tug&&!paused&&options.AllowGrab)Command(p,Job.Tug);
             };
             // A coalesced posted frame keeps animation moving during continuous mouse messages.
             timer=new System.Threading.Timer(_=>{
@@ -311,7 +316,7 @@ namespace DeskTrio {
         }
         void DisplayChanged(object sender,EventArgs e){if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)(()=>ApplyArea(HomeScreen().WorkingArea)));}
         void ApplyArea(Rectangle area){
-            if(area==Bounds)return;FinishNestDrag();var old=Bounds;EndPlacement();
+            if(area==Bounds)return;FinishNestDrag();var old=Bounds;EndPlacement();landingPet=null;
             CancelTug();foreach(var p in pets)DropPaperOnScreen(p);Bounds=area;yard.EndPair();
             foreach(var item in yard.Items){yard.Release(item);item.Pos=Pet.Keep(item.Pos,WorldSize);}
             foreach(Pet p in pets){V at=Pet.Keep(p.Pos,WorldSize),shift=at-p.Pos;p.Pos=at;foreach(Foot f in p.Feet){f.Pos+=shift;f.Age=-1;f.Lift=0;}p.Stop();}
@@ -380,21 +385,14 @@ namespace DeskTrio {
                 Invalidate();
             }}finally{editing=false;}
         }
-        Pet Closest(V loc){Pet best=null;double dist=52;foreach(var p in pets){if(!VisiblePet(p))continue;double gap=(p.Pos+new V(0,-12)-loc).Length;if(gap<dist){dist=gap;best=p;}}return best;}
+        Pet Closest(V loc){Pet best=null;double dist=52;foreach(var p in pets){if(!VisiblePet(p)||p.BurrowScale<=0)continue;double gap=(p.Pos+new V(0,-12)-loc).Length;if(gap<dist){dist=gap;best=p;}}return best;}
         V LocalCursor(){Point c=PointToClient(Cursor.Position);return ToWorld(new V(c.X,c.Y));}
         string NameOf(Pet p){return p.Kind==PetKind.Rat?"老鼠":p.Kind==PetKind.Cat?"猫":p.Kind==PetKind.Crow?"乌鸦":"小狗";}
         void AddActions(ToolStripItemCollection list,Pet p){
-            list.Add(L("原地打盹","Take a nap"),null,(s,e)=>Command(p,Job.Nap));
-            if(AllowsSpecial(p)&&p.Kind!=PetKind.Crow)list.Add(p.Kind==PetKind.Dog?(p.HasBurial?"去挖回骨头":"去找骨头埋起来"):p.Kind==PetKind.Rat?"去墙角钻洞":"去图标下面睡觉",null,(s,e)=>Command(p,Job.Habitat));
-            if(p.Kind!=PetKind.Rat)list.Add(L("叫一声",p.Kind==PetKind.Crow?"Caw":p.Kind==PetKind.Cat?"Meow":"Bark"),null,(s,e)=>{
-                sounds.Play(PetSounds.Voice(p.Kind),clock.Elapsed.TotalSeconds);if(p.Kind==PetKind.Crow)nextCaw=playTime+60;
-            });
+            if(AllowsSpecial(p)&&p.Kind!=PetKind.Crow)list.Add(p.Kind==PetKind.Dog?(p.HasBurial?"去挖回骨头":"去找骨头埋起来"):p.Kind==PetKind.Rat?"从洞口穿行":"去图标下面睡觉",null,(s,e)=>Command(p,Job.Habitat));
             if(AllowsSpecial(p)&&p.Kind==PetKind.Crow)list.Add("去桌面图标翻找宝贝",null,(s,e)=>Command(p,Job.FindTwig));
             AddPaperAction(list,p,"叼着便签去散步",false,true);
             AddPaperAction(list,p,"叼着小画去散步",true,true);
-            AddPaperAction(list,p,"倒着拖回便签",false,false);
-            AddPaperAction(list,p,"倒着拖回小画",true,false);
-            if(p.CurrentSeason!=Season.Winter)list.Add("踩出一串脚印",null,(s,e)=>Command(p,Job.Mud));
             list.Add(Seasons.ActionName(p.OutsideSnow?Season.Winter:p.CurrentSeason),null,(s,e)=>Command(p,Job.SeasonalPlay));
         }
         void AddPaperAction(ToolStripItemCollection list,Pet p,string label,bool picture,bool mouth){
@@ -422,12 +420,18 @@ namespace DeskTrio {
             tray.Text=L("Desktop Pets · 点击打开控制窗","Desktop Pets · click for controls");
             if(shelf!=null)shelf.Translate();foreach(var sheet in papers)sheet.Translate();
         }
-        void PopulateMenu(Pet selected){
+        void PopulateMenu(Pet selected,bool groupedActions=false){
             while(menu.Items.Count>0)menu.Items[0].Dispose();
             var actions=new ToolStripMenuItem("宠物动作"){Name="actions"};menu.Items.Add(actions);
             var shown=pets.FindAll(VisiblePet);
-            if(selected!=null||shown.Count==1)AddActions(actions.DropDownItems,selected??shown[0]);
-            else foreach(var actor in shown){var sub=new ToolStripMenuItem(NameOf(actor));AddActions(sub.DropDownItems,actor);actions.DropDownItems.Add(sub);}
+            if(!groupedActions&&(selected!=null||shown.Count==1))AddActions(actions.DropDownItems,selected??shown[0]);
+            else foreach(var kind in rosterOrder){
+                var actor=shown.Find(pet=>pet.Kind==kind);
+                if(actor==null)continue;
+                var group=new ToolStripMenuItem(Lang.T(NameOf(actor))){Name="actions"+kind};
+                AddActions(group.DropDownItems,actor);
+                actions.DropDownItems.Add(group);
+            }
             actions.Enabled=shown.Count>0;
             var content=new ToolStripMenuItem("图片与便签");
             var settings=new ToolStripMenuItem("设置");
@@ -462,7 +466,6 @@ namespace DeskTrio {
             menu.Items.Add(shelf!=null&&shelf.Visible?"收起食物与玩具":"展开食物与玩具",null,(s,e)=>ShowShelf(shelf==null||!shelf.Visible)).Name="shelf";
             var audio=new ToolStripMenuItem("动作音效"){Checked=soundEnabled};
             audio.Click+=(s,e)=>{soundEnabled=!soundEnabled;SavePreferences();};settings.DropDownItems.Add(audio);
-            settings.DropDownItems.Add(L("试听脚步","Test footfalls"),null,(s,e)=>{tapTest.Stop();sounds.Preview(clock.Elapsed.TotalSeconds);testTaps=3;tapTest.Start();});
             settings.DropDownItems.Add(L("系统音量与输出设备","Windows volume and output"),null,(s,e)=>Process.Start(new ProcessStartInfo("ms-settings:apps-volume"){UseShellExecute=true}));
             if(sounds.OutputError!=0)settings.DropDownItems.Add(L("音频设备错误 ","Audio device error ")+sounds.OutputError).Enabled=false;
             content.DropDownItems.Add("编辑便签（tips，每行一句）",null,(s,e)=>{
@@ -590,7 +593,13 @@ namespace DeskTrio {
         }
         void DirtyMarks(Pet p){
             foreach(Mark m in p.Marks)Invalidate(ScaledBox(m.Pos,-6,-6,13,13));
-            if(p.Job==Job.Habitat){DirtyItem(p.HabitatProp);if(p.Kind==PetKind.Rat)DirtyItem(p.Hole(WorldSize));}
+            if(p.Job==Job.Habitat){
+                DirtyItem(p.HabitatProp);
+                if(p.Kind==PetKind.Rat){
+                    DirtyItem(p.Hole(WorldSize,false));
+                    if(p.HasTunnelExit||p.UsingTunnelExit)DirtyItem(p.Hole(WorldSize,true));
+                }
+            }
             if(p.HasBurial&&p.Act==HabitatAct.Bury)DirtyItem(p.BuriedAt);
             if((p.Job==Job.FindTwig&&!p.AtIcon)||p.Job==Job.Rummage)Invalidate(ScaledBox(p.TwigSpot,-18,-12,37,25));
             if(p.Particles.Count>0&&p.PlaySeason==Season.Winter){
@@ -615,7 +624,8 @@ namespace DeskTrio {
                 Pet crow=pets.Find(p=>p.Kind==PetKind.Crow&&Available(p)&&p.Job==Job.Wander);
                 if(crow!=null){
                     StartForage(crow);automaticPet=crow;firstActivity=false;
-                    nextTwig=playTime+(crow.NestSticks<8?36:120)+choices.Next(20);return;
+                    int pause=crow.NestReady?(crow.NestSticks<Pet.NestCapacity?36:120):8;
+                    nextTwig=playTime+pause+choices.Next(crow.NestReady?20:6);return;
                 }
             }
             if(playTime<nextAntic)return;
@@ -646,10 +656,12 @@ namespace DeskTrio {
             double radius=135;
             foreach(Pet p in pets){
                 double d=(p.Pos-pointer).Length;
-                if(Available(p)&&p.Job==Job.Wander&&d<radius){nearest=p;radius=d;}
+                if(p.Job==Job.Wander&&d<radius&&FreeToAct(p)&&
+                    (!IsSpeaking(p)||options.AllowGrab&&d<52)){nearest=p;radius=d;}
             }
             if(nearest==null)return;
             bool bite=options.AllowGrab;
+            if(bite&&IsSpeaking(nearest))EndDialoguePlayback();
             nearest.Begin(bite?Job.Tug:Job.Chase,WorldSize,pointer);
             if(bite)tugOwner=nearest;
             nextNotice=playTime+(bite?(activity==2?10:16):(activity==2?4:7));
@@ -657,6 +669,22 @@ namespace DeskTrio {
         Point GripScreenPoint(Pet p){
             Point screen=PointToScreen(Point.Round(ToPixel(p.Tip).Point));
             return new Point((int)Pet.Clamp(screen.X,Left,Right-1),(int)Pet.Clamp(screen.Y,Top,Bottom-1));
+        }
+        bool TryPetCall(Pet pet,double now){
+            int kind=(int)pet.Kind;
+            if(!VisiblePet(pet)||!options.CallsEnabled(pet.Kind)||playTime<nextAnyPetCall||
+                playTime<nextPetCalls[kind])return false;
+            sounds.Play(PetSounds.Voice(pet.Kind),now);
+            nextPetCalls[kind]=playTime+48+choices.Next(29);
+            nextAnyPetCall=playTime+8;
+            return true;
+        }
+        void TickPetCalls(double now){
+            if(playTime<nextAnyPetCall)return;
+            foreach(var pet in pets){
+                if(pet.Job==Job.Wander&&ClientRectangle.Contains(Point.Round(ToPixel(pet.Pos).Point))&&
+                    TryPetCall(pet,now))return;
+            }
         }
         void Tick(){
             double now=clock.Elapsed.TotalSeconds,dt=Math.Min(.08,now-last);last=now;
@@ -667,9 +695,16 @@ namespace DeskTrio {
             if(esc&&!(ControlsOpen&&controls.ContainsFocus)){if(!previousEscape)CancelTug();escAge+=dt;if(escAge>.9){Close();return;}}else escAge=0;previousEscape=esc;
             if(menu.Visible)CheckMenuPress(Cursor.Position,Control.MouseButtons);
             sounds.Idle(now);UpdateWeather();
-            if(paused||editing||placing!=null||pressedPet!=null){ClearChatDamage();StopChatVoice();return;}
-            if(soundEnabled&&VisiblePet(residentCrow)&&residentCrow.Job==Job.Wander&&playTime>=nextCaw){
-                sounds.Play(Cue.Caw,now);nextCaw=playTime+45+choices.Next(36);
+            if(PetPointerActive)PollPetPointer(Cursor.Position,(GetAsyncKeyState(0x01)&0x8000)!=0);
+            if(placing!=null){AdvancePlacementSway(dt);Invalidate(PlacementBox(placing));}
+            if(landingPet!=null){
+                Invalidate(PlacementBox(landingPet));
+                if(now-landingStarted>=LandingSeconds(landingPet.Kind))landingPet=null;
+            }
+            if(paused||editing||PetPointerActive){
+                if(paused||editing)ResetScreenDialogue();
+                else {ClearChatDamage();StopChatVoice();}
+                return;
             }
             acc+=dt;V pointer=LocalCursor();bool overPanel=PointerOnPanel;
             NoticePointer(pointer,!menu.Visible&&!esc&&Control.MouseButtons==MouseButtons.None&&Bounds.Contains(Cursor.Position));
@@ -681,7 +716,7 @@ namespace DeskTrio {
                 yard.Tick(.01,pets,Available,WorldSize,dragging);
                 ChooseActivity(pointer,esc||overPanel);
                 foreach(Pet p in pets){
-                    if(!VisiblePet(p))continue;
+                    if(!VisiblePet(p)||p==landingPet||IsSpeaking(p))continue;
                     if(overPanel&&(p.Job==Job.Tug||p.Job==Job.Chase)){
                         if(p.Gripping)CancelTug();
                         continue;
@@ -712,9 +747,9 @@ namespace DeskTrio {
                         SaveNest(p);
                         Invalidate(ScaledBox(p.Nest(WorldSize),-35,-26,71,54));
                     }
+                    if(!had&&p.Carrying)TryPetCall(p,now);
                     if(soundEnabled){
-                        if(!had&&p.Carrying)sounds.Play(PetSounds.Voice(p.Kind),now);
-                        else if(!gripping&&p.Gripping)sounds.Play(Cue.Grab,now);
+                        if(!gripping&&p.Gripping)sounds.Play(Cue.Grab,now);
                         else if(visitingLeaves&&p.Job==Job.SeasonReturn)sounds.Play(Cue.Rustle,now);
                         else if(steps!=p.Steps&&walking&&ClientRectangle.Contains(Point.Round(ToPixel(p.Pos).Point)))sounds.Footfall(p,now);
                     }
@@ -731,6 +766,7 @@ namespace DeskTrio {
                 Invalidate(LocalBox(p));DirtyMarks(p);
             }
             TickChat(now);
+            if(chat.Current==null)TickPetCalls(now);
         }
         protected override void OnPaintBackground(PaintEventArgs e){
             e.Graphics.FillRectangle(Brushes.Magenta,e.ClipRectangle);
@@ -751,12 +787,24 @@ namespace DeskTrio {
             }
             foreach(Pet p in pets)if(VisiblePet(p)){
                 if(AllowsSpecial(p))paint.DrawHabitat(g,p,WorldSize);
+                if(p==placing){
+                    double heldFor=clock.Elapsed.TotalSeconds-placementStarted;
+                    paint.DrawLifted(g,p,Pet.Ease(Pet.Clamp(heldFor/LiftSeconds,0,1)),heldFor,placementSway);
+                    continue;
+                }
+                if(p==landingPet){
+                    double now=clock.Elapsed.TotalSeconds;
+                    double landing=Pet.Clamp((now-landingStarted)/LandingSeconds(p.Kind),0,1);
+                    paint.DrawLifted(g,p,landingLift,now-placementStarted,placementSway,landing);
+                    continue;
+                }
                 paint.DrawResident(g,p,WorldSize);
                 if(p.Job==Job.Rummage&&p.Time>1.38){
                     V lift=p.TwigSpot+(p.Tip-p.TwigSpot)*Pet.Ease((p.Time-1.38)/.26);
                     paint.DrawFind(g,p.Treasure,lift,Math.Cos(p.Head)>=0?1:-1);
                 }
-                if(p.Job==Job.BringTwig||p.Job==Job.Weave)paint.DrawFind(g,p.Treasure,p.Tip,Math.Cos(p.Head)>=0?1:-1);
+                if(p.Job==Job.BringTwig)paint.DrawFind(g,p.Treasure,p.Tip,Math.Cos(p.Head)>=0?1:-1);
+                if(p.Job==Job.Weave)paint.DrawNestPlacement(g,p,WorldSize);
                 Paper paper;
                 if(p.Carrying&&p.MouthCarry&&attached.TryGetValue(p,out paper)){
                     if(paper.HasPicture){
@@ -770,11 +818,11 @@ namespace DeskTrio {
                 }
             }
             if(ghost.HasValue)itemArt.Draw(g,ghost.Value,(float)ghostAt.X,(float)ghostAt.Y,1.25f,0);
-            DrawChat(g,clock.Elapsed.TotalSeconds);
+            DrawChat(g,clock.Elapsed.TotalSeconds,e.ClipRectangle);
         }
         protected override void OnFormClosed(FormClosedEventArgs e){
             CancelGeminiChat();pixelChat.Dispose();
-            EndWeatherRequest();FinishNestDrag();ReleasePointer();tapTest.Dispose();if(controls!=null)controls.Dispose();timer.Change(Timeout.Infinite,Timeout.Infinite);if(!smoke)SystemEvents.DisplaySettingsChanged-=DisplayChanged;
+            EndWeatherRequest();EndPlacement();FinishNestDrag();ReleasePointer();if(controls!=null)controls.Dispose();timer.Change(Timeout.Infinite,Timeout.Infinite);if(!smoke)SystemEvents.DisplaySettingsChanged-=DisplayChanged;
             foreach(Paper p in papers.ToArray())p.Close();
             if(shelf!=null)shelf.Dispose();itemArt.Dispose();
             FinishActivities();
@@ -846,7 +894,7 @@ namespace DeskTrio {
             ReadDisplay(40,null);
             if(visibleMask!=8)throw new InvalidOperationException("New explicit dog choice was lost");
             ReadDisplay(null,null);
-            CheckPointerAndMenu();CheckPlayControls();CheckChatControls();
+            CheckPointerAndMenu();CheckPlayControls();CheckPickupAndCalls();CheckChatControls();CheckBurrowSwitch();
             foreach(Season season in Enum.GetValues(typeof(Season))){
                 var sample=new Pet(PetKind.Rat,new V(110,110),142,()=>season);
                 using(var seasonalMenu=new ContextMenuStrip()){
@@ -873,6 +921,23 @@ namespace DeskTrio {
             NoticePointer(crow.Pos+new V(110,0),true);
             if(crow.Job!=Job.Tug||tugOwner!=crow)throw new InvalidOperationException("Nearby gesture failed to start tug");
             CancelTug();
+            nextNotice=0;pointerAnchor=null;
+            BeginChat(new[]{new ChatLine(PetKind.Crow,"I was going to say something much longer.",surge:true)},clock.Elapsed.TotalSeconds);
+            NoticePointer(crow.Pos+new V(40,0),true);
+            NoticePointer(crow.Pos+new V(32,0),true);
+            if(crow.Job!=Job.Tug||tugOwner!=crow||chat.Current!=null)
+                throw new InvalidOperationException("A nearby pointer must be able to interrupt a long dialogue and start a tug");
+            grip.Begin(Point.Empty,0);
+            CancelUnavailablePointer();
+            if(tugOwner!=null||grip.Held||pointerAnchor.HasValue||crow.Job!=Job.Wander||nextNotice>playTime+1)
+                throw new InvalidOperationException("Losing access to the pointer must release the tug and allow an early retry");
+            options.AllowGrab=false;nextNotice=0;
+            BeginChat(new[]{new ChatLine(PetKind.Crow,"The pointer must not interrupt with tug disabled.")},clock.Elapsed.TotalSeconds);
+            NoticePointer(crow.Pos+new V(40,0),true);
+            NoticePointer(crow.Pos+new V(32,0),true);
+            if(crow.Job==Job.Tug||!IsSpeaking(crow))
+                throw new InvalidOperationException("Disabled tug must leave the active dialogue intact");
+            EndDialoguePlayback();options.AllowGrab=true;tugCooldown=nextNotice=0;pointerAnchor=null;
             for(int target=0;target<16;target++){
                 for(int i=0;i<4;i++)if(((target^visibleMask)&(1<<i))!=0)cast.DropDownItems[i].PerformClick();
                 if(visibleMask!=target)throw new InvalidOperationException("Cast menu selected wrong pet");
@@ -895,6 +960,78 @@ namespace DeskTrio {
         [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr window,int message,IntPtr flags,IntPtr point);
         static void MouseMessage(Control control,int message,int flags,Point p){
             SendMessage(control.Handle,message,(IntPtr)flags,(IntPtr)((p.X&65535)|((p.Y&65535)<<16)));
+        }
+        void CheckPickupAndCalls(){
+            int oldMask=visibleMask;
+            bool oldDrag=options.AllowPetDrag,oldGrab=options.AllowGrab;
+            double oldNotice=nextNotice;
+            var start=new V(115,115);
+            try{
+                options.AllowPetDrag=true;options.AllowGrab=false;
+                foreach(var pet in pets){
+                    visibleMask=1<<(int)pet.Kind;V original=pet.Pos;
+                    MovePet(pet,start);
+                    Point hit=Point.Round(ToPixel(start+new V(0,-12)).Point);
+                    Point screen=PointToScreen(hit);
+                    OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,hit.X,hit.Y,0));
+                    OnMouseCaptureChanged(EventArgs.Empty);
+                    PollPetPointer(new Point(screen.X+32,screen.Y-22),true);
+                    if(placing!=pet||pet.Pos.X<=start.X)
+                        throw new InvalidOperationException("Pickup was lost after mouse capture changed");
+                    using(var plain=new Bitmap(256,224))using(var lifted=new Bitmap(256,224)){
+                        using(var g=Graphics.FromImage(plain))paint.DrawLifted(g,pet,0,.3,12);
+                        using(var g=Graphics.FromImage(lifted))paint.DrawLifted(g,pet,1,.3,12);
+                        bool hasVisibleChange=false;
+                        for(int y=30;y<150&&!hasVisibleChange;y++)for(int x=65;x<180;x++)
+                            if(plain.GetPixel(x,y).ToArgb()!=lifted.GetPixel(x,y).ToArgb()){hasVisibleChange=true;break;}
+                        if(!hasVisibleChange)throw new InvalidOperationException("Pickup pose did not render");
+                    }
+                    PollPetPointer(new Point(screen.X+68,screen.Y+28),false);
+                    V drop=start+ToWorld(new V(68,28));
+                    if(PetPointerActive||landingPet!=pet||(pet.Pos-drop).Length>.01||pet.Job==Job.Tug)
+                        throw new InvalidOperationException("Release did not land at the pointer");
+                    landingPet=null;
+                    MovePet(pet,original);
+                }
+                var crow=residentCrow;
+                V old=crow.Pos;visibleMask=1<<(int)crow.Kind;
+                options.AllowPetDrag=false;
+                Point press=Point.Round(ToPixel(old+new V(0,-12)).Point);
+                Point first=PointToScreen(press);
+                OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,press.X,press.Y,0));
+                PollPetPointer(new Point(first.X+44,first.Y),true);
+                if(PetPointerActive||(crow.Pos-old).Length>.01)
+                    throw new InvalidOperationException("Disabled dragging still moved the pet");
+                options.AllowGrab=true;
+                OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,press.X,press.Y,0));
+                OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,press.X,press.Y,0));
+                if(tugOwner!=crow)throw new InvalidOperationException("Cursor grab depended on the drag toggle");
+                CancelTug();commanded.Remove(crow);
+
+                ShowControls(null,Bounds.Location);
+                page=2;BuildControls();
+                if(controls.Controls.Find("allowPetDrag",true).Length!=1||
+                    controls.Controls.Find("allowMouseGrab",true).Length!=1)
+                    throw new InvalidOperationException("Missing pointer settings");
+                visibleMask=15;
+                foreach(var pet in pets){
+                    var call=controls.Controls.Find("animalCall"+pet.Kind,true);
+                    if(call.Length!=1)throw new InvalidOperationException("Missing animal call switch");
+                    var check=(CheckBox)call[0];
+                    check.Checked=false;
+                    foreach(var other in pets)if(options.CallsEnabled(other.Kind)!=(other!=pet))
+                        throw new InvalidOperationException("Animal call switches are not independent");
+                    if(TryPetCall(pet,clock.Elapsed.TotalSeconds))
+                        throw new InvalidOperationException("Muted animal called");
+                    check.Checked=true;
+                }
+            }finally{
+                EndPlacement();landingPet=null;ignoreMouseUp=false;
+                CancelTug();commanded.Remove(residentCrow);options.AllowGrab=oldGrab;
+                options.AllowPetDrag=oldDrag;visibleMask=oldMask;nextNotice=oldNotice;
+                if(controls!=null)controls.Hide();
+                page=0;
+            }
         }
         void CheckPlayControls(){
             using(var layer=new WinterWeather()){

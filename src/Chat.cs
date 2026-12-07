@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Globalization;
 
 namespace DeskTrio {
@@ -8,10 +7,10 @@ namespace DeskTrio {
     sealed class ChatLine {
         public readonly PetKind Speaker;
         public readonly string Text;
-        public readonly bool Interrupt;
+        public readonly bool Interrupt,Surge;
 
-        public ChatLine(PetKind speaker,string text,bool interrupt=false){
-            Speaker=speaker;Text=text;Interrupt=interrupt;
+        public ChatLine(PetKind speaker,string text,bool interrupt=false,bool surge=false){
+            Speaker=speaker;Text=text;Interrupt=interrupt;Surge=surge;
         }
     }
 
@@ -19,10 +18,19 @@ namespace DeskTrio {
         ChatLine[] script;
         int index;
         int[] letters;
-        double started;
+        double[] reveal;
+        double started,previousUntil;
+        double? finishedAt;
+        string spoken="";
+        public const int DefaultHoldSeconds=6;
+        public int HoldSeconds=DefaultHoldSeconds;
         public ChatLine Current {get {return script==null?null:script[index];}}
-        public ChatLine Previous {get {return Current!=null&&index>0&&script[index-1].Speaker==Current.Speaker?script[index-1]:null;}}
-        public PetKind? InterruptedSpeaker {get {return Current!=null&&Current.Interrupt&&index>0?(PetKind?)script[index-1].Speaker:null;}}
+        public ChatLine Previous {get;private set;}
+        public string PreviousText {get;private set;}
+        public PetKind? InterruptedSpeaker {get;private set;}
+        public bool Growing {get;private set;}
+        public bool Popped {get;private set;}
+        public string FullText {get {return Current==null?"":spoken+Current.Text;}}
         public double Age(double now){return now-started;}
 
         public static double Cooldown(ChatFrequency frequency,double fraction){
@@ -45,39 +53,98 @@ namespace DeskTrio {
             script[script.Length-1]=line;
         }
 
-        public void Clear(){script=null;letters=null;}
-
-        void Start(double now){
-            started=now;
-            letters=StringInfo.ParseCombiningCharacters(Current.Text);
+        public bool HasQueuedTurn(PetKind kind){
+            if(script==null)return false;
+            for(int n=index+1;n<script.Length;n++)if(script[n].Speaker==kind)return true;
+            return false;
         }
 
-        double LetterSeconds {get {return PetSpeech.LetterSeconds(Current.Speaker);}}
-        bool WillBeInterrupted {get {return index+1<script.Length&&script[index+1].Interrupt&&script[index+1].Speaker!=Current.Speaker&&letters.Length>=5;}}
+        public void Clear(){
+            script=null;letters=null;reveal=null;finishedAt=null;Previous=null;PreviousText=null;spoken="";
+            Growing=false;Popped=false;InterruptedSpeaker=null;
+        }
+
+        static double BeatAfter(char letter,double beat){
+            switch(letter){
+                case '.':case '!':case '?':case '。':case '！':case '？':return beat*3.2;
+                case ',':case ':':case ';':case '，':case '、':case '：':case '；':return beat*2;
+                case '…':case '—':return beat*2.5;
+                case ' ':return beat*.60;
+                default:return beat;
+            }
+        }
+
+        void Start(double now){
+            started=now;finishedAt=null;
+            letters=StringInfo.ParseCombiningCharacters(Current.Text);
+            reveal=new double[letters.Length];
+            double beat=PetSpeech.LetterSeconds(Current.Speaker);
+            for(int i=1;i<letters.Length;i++)
+                reveal[i]=reveal[i-1]+BeatAfter(Current.Text[letters[i]-1],beat);
+            Growing|=Current.Speaker==PetKind.Crow&&Current.Surge;
+        }
 
         public int VisibleLength(double now){
-            if(Current==null)return 0;
-            int count=Math.Min(letters.Length,1+(int)(Math.Max(0,Age(now))/LetterSeconds));
-            return count==letters.Length?Current.Text.Length:letters[count];
+            if(Current==null||letters.Length==0)return 0;
+            double age=Math.Max(0,Age(now));
+            int low=0,high=reveal.Length;
+            while(low<high){
+                int mid=(low+high)/2;
+                if(reveal[mid]<=age)low=mid+1;else high=mid;
+            }
+            return low==letters.Length?Current.Text.Length:letters[low];
         }
 
         public string ShownText(double now){
             if(Current==null)return "";
             int end=VisibleLength(now);
-            return end==Current.Text.Length?Current.Text:Current.Text.Substring(0,end);
+            return spoken+(end==Current.Text.Length?Current.Text:Current.Text.Substring(0,end));
         }
 
-        public void Tick(double now,Predicate<PetKind> canSpeak){
+        public void Tick(double now,Predicate<PetKind> canSpeak,bool receiving=false){
             if(Current==null)return;
-            if(!canSpeak(Current.Speaker)){Next(now,canSpeak);return;}
-            double read=LetterSeconds*letters.Length;
-            double duration=WillBeInterrupted&&canSpeak(script[index+1].Speaker)?read*.72:read+(Previous!=null||Current.Speaker!=PetKind.Crow||index+1==script.Length?1.65:.55);
-            if(Age(now)>=duration)Next(now,canSpeak);
-        }
+            if(Previous!=null&&now>=previousUntil){Previous=null;PreviousText=null;}
+            bool available=canSpeak(Current.Speaker);
+            int next=index+1;
+            while(next<script.Length&&!canSpeak(script[next].Speaker))next++;
+            bool adjacent=next==index+1&&next<script.Length;
+            bool continuation=available&&adjacent&&script[next].Speaker==Current.Speaker;
+            double lastGlyph=reveal.Length==0?0:reveal[reveal.Length-1];
 
-        void Next(double now,Predicate<PetKind> canSpeak){
-            do{index++;}while(index<script.Length&&!canSpeak(script[index].Speaker));
-            if(index==script.Length){Clear();return;}
+            // Only the deliberate Crow-to-Rat gag can end an unfinished turn.
+            bool puncture=available&&adjacent&&Growing&&spoken.Length>0&&FullText.Length>=64&&script[next].Speaker==PetKind.Rat;
+            if(puncture&&Age(now)<lastGlyph*.80)return;
+            if(available&&!puncture){
+                if(Age(now)<lastGlyph)return;
+                if(!finishedAt.HasValue)finishedAt=now;
+                double readFor=now-finishedAt.Value;
+                if(continuation){
+                    if(readFor<.16)return;
+                }else if(next<script.Length){
+                    double replyGap=script[next].Interrupt?.32:.62;
+                    if(readFor<replyGap||Previous!=null)return;
+                }else if(receiving||readFor<HoldSeconds)return;
+            }
+
+            if(next==script.Length){Clear();return;}
+            Popped=puncture;
+            InterruptedSpeaker=puncture?(PetKind?)Current.Speaker:null;
+            if(continuation){
+                string full=FullText;
+                string upcoming=script[next].Text;
+                bool latin=full.Length>0&&upcoming.Length>0&&full[full.Length-1]<128&&upcoming[0]<128;
+                spoken=full+(latin?" ":"");
+            }else{
+                if(available&&!Popped){
+                    Previous=Current;
+                    PreviousText=FullText;
+                    previousUntil=finishedAt.Value+HoldSeconds;
+                }else if(Popped){
+                    Previous=null;PreviousText=null;
+                }
+                spoken="";Growing=false;
+            }
+            index=next;
             Start(now);
         }
     }

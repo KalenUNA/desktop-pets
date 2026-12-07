@@ -37,7 +37,7 @@ namespace DeskTrio {
             {"倒着拖回小画","Drag in a photo"},
             {"去找骨头埋起来","Find and bury a bone"},
             {"去挖回骨头","Dig up the bone"},
-            {"去墙角钻洞","Visit the corner burrow"},
+            {"从洞口穿行","Travel through the burrows"},
             {"去图标下面睡觉","Nap beneath an icon"},
             {"踩出一串脚印","Leave muddy tracks"},
             {"去门外踩雪","Bring back snowy tracks"},

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,26 +6,9 @@ using Microsoft.Win32;
 
 namespace DeskTrio {
     static class GeminiKey {
-#if PERSONAL_EDITION
-        internal const string ValueName="GeminiApiKey";
-#else
         internal const string ValueName="GeminiApiKeyPublic";
-#endif
 
-        public static string ForRequest(string path){
-            return Select(Saved(path),Environment.GetEnvironmentVariable);
-        }
-
-        internal static string Select(string saved,Func<string,string> environment){
-            if(!string.IsNullOrWhiteSpace(saved))return saved.Trim();
-#if PERSONAL_EDITION
-            string key=environment("GEMINI_API_KEY");
-            if(string.IsNullOrWhiteSpace(key))key=environment("GOOGLE_API_KEY");
-            return (key??"").Trim();
-#else
-            return "";
-#endif
-        }
+        public static string ForRequest(string path){return Saved(path).Trim();}
 
         public static string Saved(string path){
             try{

@@ -24,8 +24,9 @@ namespace DeskTrio {
             return new V(Value(r,-4,5)*world.Width,Value(r,-4,5)*world.Height);
         }
         public void WriteHome(BinaryWriter w,Size world){
-            w.Write(1);w.Write((byte)Kind);
-            w.Write(HasHole);w.Write(holeOnLeft);w.Write(holeHeight);w.Write(peekAgain);
+            w.Write(Kind==PetKind.Rat?2:1);w.Write((byte)Kind);
+            w.Write(HasHole);w.Write(holeOnLeft);w.Write(holeHeight);w.Write(false);
+            if(Kind==PetKind.Rat){w.Write(HasTunnelExit);w.Write(tunnelExitHeight);w.Write(UsingTunnelExit);}
             w.Write(HasBurial);WritePoint(w,BuriedAt,world);
             w.Write(BedChosen);WritePoint(w,HabitatProp,world);
             w.Write(IsHomeJob);if(!IsHomeJob)return;
@@ -35,8 +36,12 @@ namespace DeskTrio {
             if(Treasure!=null)Treasure.WriteTo(w);
         }
         public void ReadHome(BinaryReader r,Size world){
-            if(r.ReadInt32()!=1||r.ReadByte()!=(byte)Kind)return;
-            bool hasHole=r.ReadBoolean(),left=r.ReadBoolean();double depth=Value(r,0,1);bool peek=r.ReadBoolean();
+            int version=r.ReadInt32();
+            if((version!=1&&(version!=2||Kind!=PetKind.Rat))||r.ReadByte()!=(byte)Kind)return;
+            bool hasHole=r.ReadBoolean(),left=r.ReadBoolean();double depth=Value(r,0,1);
+            r.ReadBoolean(); // The old single-burrow format stored whether to re-enter it once.
+            bool hasExit=false,usingExit=false;double exitDepth=0;
+            if(version==2){hasExit=r.ReadBoolean();exitDepth=Value(r,0,1);usingExit=r.ReadBoolean();}
             bool buried=r.ReadBoolean();V burial=ReadPoint(r,world);
             bool bed=r.ReadBoolean();V prop=ReadPoint(r,world);
             if(r.ReadBoolean()){
@@ -48,9 +53,18 @@ namespace DeskTrio {
                 var treasure=r.ReadBoolean()?NestIcon.ReadFrom(r):null;
                 Job=job;Act=act;Phase=phase;Time=time;Pos=Start=pos;Target=target;TwigSpot=twig;
                 Body=body;Head=head;AtIcon=atIcon;Treasure=treasure;
+                if(Kind==PetKind.Crow&&Act==HabitatAct.NestRest&&!NestReady)Stop();
                 foreach(var f in Feet){f.Pos=f.Origin=Attach(f.Offset.X,f.Offset.Y,0);f.Yaw=Body;f.Age=-1;f.Lift=0;}
             }
-            HasHole=hasHole;holeOnLeft=left;holeHeight=depth;peekAgain=peek;
+            HasHole=hasHole;holeOnLeft=left;holeHeight=depth;
+            HasTunnelExit=hasHole&&hasExit;UsingTunnelExit=usingExit;tunnelExitHeight=exitDepth;
+            if(Kind==PetKind.Rat&&version==1){
+                ChooseTunnelExit();
+                // A rat saved inside a one-mouth burrow resumes by digging its other entrance.
+                if(HasHole&&Job==Job.Habitat&&
+                    (Act==HabitatAct.EnterHole||Act==HabitatAct.RestInside||Act==HabitatAct.LeaveHole))
+                    WalkToHole(world,true);
+            }
             HasBurial=buried;BuriedAt=burial;BedChosen=bed;HabitatProp=prop;
             PreferSavedBed=Kind==PetKind.Cat&&bed;
             if(PreferSavedBed&&Job==Job.Habitat&&(Act==HabitatAct.SeekBed||Act==HabitatAct.CatNap||Act==HabitatAct.LeaveBed)){

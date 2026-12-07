@@ -45,7 +45,7 @@ namespace DeskTrio {
             var pg=diveGraphics;pg.ResetTransform();pg.Clear(Color.Transparent);
             pg.TranslateTransform((float)(56-p.Pos.X),(float)(48-p.Pos.Y));
             DrawAnimal(pg,p);pg.Flush();
-            V hole=p.Hole(world);int side=hole.X<world.Width*.5?1:-1;
+            V hole=p.Hole(world);int side=p.HoleOnLeft?1:-1;
             double advance=(1-visible)*(Math.Abs(p.Pos.X-hole.X)+72);
             var state=g.Save();g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;
             // Each slice follows the same curved dive. Its cross-section sinks inside the
