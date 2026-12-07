@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 
@@ -59,9 +59,17 @@ namespace DeskTrio {
         public Phase Phase;public Job Job;
         public bool Carrying,Gripping,Picture;
         public bool MouthCarry;
-        public const int NestCapacity=8;
+        public const int NestCapacity=8, NestRestMinimum=3;
+        // Start across the near rim so the first finds stay visible under the resting crow.
+        static readonly V[] nestSlots={
+            new V(-10,7),new V(0,9),new V(10,7),new V(17,0),
+            new V(10,-7),new V(0,-9),new V(-10,-7),new V(-17,0)
+        };
         public readonly List<NestIcon> Finds=new List<NestIcon>();
         public int NestSticks{get{return Finds.Count;}}
+        public bool NestReady{get{return NestSticks>=NestRestMinimum;}}
+        public static V NestSlot(int index){return nestSlots[index];}
+        public V NestDrop(Size bounds){return Nest(bounds)+NestSlot(Math.Min(NestSticks,NestCapacity-1));}
         public int NestVersion;
         public NestIcon Treasure;
         public bool AtIcon;
@@ -231,7 +239,7 @@ namespace DeskTrio {
                 Head=Turn(Head,angle+.18*Math.Sin(peck*6*Math.PI),dt*10);
                 Lean=beat;PlayHop=-3.5*beat;
                 SettleFeet(dt);
-                if(Time>=1.64){PlayHop=0;StartLeg(Job.BringTwig,BeakApproach(Nest(bounds),bounds));}
+                if(Time>=1.64){PlayHop=0;StartLeg(Job.BringTwig,BeakApproach(NestDrop(bounds),bounds));}
                 return;
             }
             if(Job==Job.Weave){
@@ -239,7 +247,9 @@ namespace DeskTrio {
                 SettleFeet(dt);
                 if(Time>=.6){
                     if(Finds.Count==NestCapacity){if(Finds[0]!=null)Finds[0].Dispose();Finds.RemoveAt(0);}
-                    Finds.Add(Treasure);Treasure=null;NestVersion++;HabitatLeg(HabitatAct.NestRest,Nest(bounds));
+                    Finds.Add(Treasure);Treasure=null;NestVersion++;
+                    if(NestReady)HabitatLeg(HabitatAct.NestRest,Nest(bounds));
+                    else Stop();
                 }
                 return;
             }
@@ -318,7 +328,7 @@ namespace DeskTrio {
                 if(Job==Job.PickPaper){Carrying=true;StartLeg(Job.Deliver,NextPaperSpot(bounds));return;}
                 if(Job==Job.FindTwig){
                     if(AtIcon)StartLeg(Job.Rummage,Pos);
-                    else StartLeg(Job.BringTwig,BeakApproach(Nest(bounds),bounds));
+                    else StartLeg(Job.BringTwig,BeakApproach(NestDrop(bounds),bounds));
                     return;
                 }
                 if(Job==Job.BringTwig){StartLeg(Job.Weave,Nest(bounds));return;}

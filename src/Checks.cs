@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.IO;
 using System.Drawing.Imaging;
@@ -116,27 +116,85 @@ namespace DeskTrio {
                 Need(yielded&&pushed&&braced,"Missing brace and counterpull for "+kind);
             }
         }
+        static double TypePacket(ChatPlayback playback,double now,Predicate<PetKind> available){
+            ChatLine line=playback.Current;
+            while(playback.ShownText(now)!=playback.FullText&&now<90){playback.Tick(now,available);now+=.01;}
+            Need(playback.Current==line&&playback.ShownText(now)==playback.FullText,"The packet must reach its last glyph");
+            playback.Tick(now,available);
+            return now;
+        }
+
         static void CheckChat(){
             Need(ChatPlayback.Cooldown(ChatFrequency.High,1)<ChatPlayback.Cooldown(ChatFrequency.Medium,0)
                 &&ChatPlayback.Cooldown(ChatFrequency.Medium,1)<ChatPlayback.Cooldown(ChatFrequency.Low,0),"Chat frequency changes the cooldown range");
-            var lines=new[]{
-                new ChatLine(PetKind.Crow,"Look, the left chair leg doubled in length."),
-                new ChatLine(PetKind.Rat,"Three meetings for one leg.",true)
-            };
+            var crow=new ChatLine(PetKind.Crow,"Look, the left chair leg doubled in length.");
+            var rat=new ChatLine(PetKind.Rat,"Three meetings for one leg.",true);
             var playback=new ChatPlayback();
-            playback.Play(lines,0);
-            Need(playback.ShownText(.6).Length>0&&playback.ShownText(.6).Length<lines[0].Text.Length,"Crow text reveals progressively");
-            playback.Tick(1.55,kind=>true);
-            Need(playback.Current.Speaker==PetKind.Rat&&playback.InterruptedSpeaker==PetKind.Crow,"Rat interrupts before the line ends");
-            playback.Play(lines,0);
-            playback.Tick(1.55,kind=>kind==PetKind.Crow);
-            Need(playback.Current.Speaker==PetKind.Crow,"A hidden rat does not cut off the crow");
-            playback.Tick(5,kind=>kind==PetKind.Crow);
+            Predicate<PetKind> both=kind=>true;
+            playback.Play(new[]{crow,rat},0);
+            Need(playback.ShownText(.6).Length>0&&playback.ShownText(.6).Length<crow.Text.Length,"Crow text reveals progressively");
+            double finished=TypePacket(playback,.01,both);
+            playback.Tick(finished+.4,both);
+            Need(playback.Current==rat&&playback.Previous==crow&&playback.PreviousText==crow.Text,
+                "The full first turn stays visible as the second pet replies");
+            playback.Tick(finished+5.99,both);
+            Need(playback.Previous==crow,"Replying does not shorten the first turn's hold after its last letter");
+            playback.Tick(finished+6.01,both);
+            Need(playback.Previous==null&&playback.Current==rat,"The first bubble expires independently");
+            playback.Play(new[]{crow,rat},0);
+            Predicate<PetKind> crowOnly=kind=>kind==PetKind.Crow;
+            finished=TypePacket(playback,.01,crowOnly);
+            playback.Tick(finished+5.99,crowOnly);
+            Need(playback.Current==crow,"A hidden rat never shortens a visible monologue");
+            playback.Tick(finished+6.01,crowOnly);
             Need(playback.Current==null,"A hidden rat does not display a line");
-
+            var opening=new ChatLine(PetKind.Crow,"Wait. One coin?",surge:true);
+            var monologue=new ChatLine(PetKind.Crow,"We could have jumped over the gap and gone home but someone put a coin there.");
+            playback.Play(new[]{opening},0);
+            playback.Append(monologue,.2);
+            playback.Append(rat,.3);
+            double continuation=TypePacket(playback,.01,both)+.17;
+            playback.Tick(continuation,both);
+            Need(playback.Growing&&playback.Previous==null&&playback.Current==monologue&&
+                playback.ShownText(continuation).StartsWith(opening.Text+" "),"Adjacent packets grow a single Crow turn");
+            double cut=continuation+2.7;
+            playback.Tick(cut,both);
+            Need(playback.Current==rat&&playback.Popped&&playback.Previous==null&&playback.InterruptedSpeaker==PetKind.Crow,
+                "Rat can still pop the Crow's extended rant");
+            playback.Play(new[]{opening,rat},0);
+            finished=TypePacket(playback,.01,both);
+            playback.Tick(finished+.4,both);
+            Need(playback.Current==rat&&!playback.Popped&&playback.PreviousText==opening.Text,"A short reaction stays readable");
+            var reflect=new ChatLine(PetKind.Rat,"Why did a made-up number make the jump worth it?");
+            playback.Play(new[]{rat,reflect},0);
+            continuation=TypePacket(playback,.01,both)+.17;
+            playback.Tick(continuation,both);
+            Need(playback.Current==reflect&&playback.FullText==rat.Text+" "+reflect.Text&&!playback.Growing,
+                "Rat can take a long continuous turn");
+            finished=TypePacket(playback,continuation+.01,both);
+            playback.Tick(finished+5.99,both);
+            Need(playback.Current==reflect&&playback.ShownText(finished+5.99)==playback.FullText,
+                "The entire multi-packet turn gets its full hold");
+            playback.Tick(finished+6.01,both);
+            Need(playback.Current==null,"A multi-packet turn expires six seconds after its final glyph");
+            playback.Play(new[]{new ChatLine(PetKind.Rat,"甲。乙")},0);
+            Need(playback.ShownText(.14)=="甲。"&&playback.ShownText(.27)=="甲。乙","Punctuation briefly pauses the text and voice");
         }
 
+
         static void CheckGemini(){
+            using(var quick=new System.Threading.CancellationTokenSource()){
+                Need(GeminiChat.ContinueAfterFirstLine(quick,2999)&&!quick.IsCancellationRequested,
+                    "A timely first line can keep streaming");
+            }
+            using(var late=new System.Threading.CancellationTokenSource()){
+                Need(!GeminiChat.ContinueAfterFirstLine(late,3000)&&late.IsCancellationRequested,
+                    "A late first line cancels the network request");
+            }
+            using(var stale=new System.Threading.CancellationTokenSource()){
+                stale.Cancel();
+                Need(!GeminiChat.ContinueAfterFirstLine(stale,200),"A cleared window must not revive a canceled request");
+            }
             var json=new System.Web.Script.Serialization.JavaScriptSerializer();
             var cast=new[]{PetKind.Crow,PetKind.Rat};
             var delivered=new List<ChatLine>();
@@ -163,8 +221,10 @@ namespace DeskTrio {
             string alreadyShown=playback.ShownText(.2);
             playback.Append(delivered[1],.2);
             Need(playback.ShownText(.2)==alreadyShown,"Streaming line must not restart the first bubble");
-            playback.Tick(.60,kind=>true);
-            Need(playback.InterruptedSpeaker==PetKind.Crow,"Streamed comment still interrupts a current bubble");
+            double finish=TypePacket(playback,.2,kind=>true);
+            playback.Tick(finish+.4,kind=>true);
+            Need(playback.Current.Speaker==PetKind.Rat&&playback.PreviousText==delivered[0].Text,
+                "A streamed reply keeps the entire previous turn visible");
 
             using(var cancel=new System.Threading.CancellationTokenSource()){
                 cancel.Cancel();
@@ -177,24 +237,59 @@ namespace DeskTrio {
                 Need(cancelled&&delivered.Count==0,"Cancelled Gemini stream must not enqueue dialogue");
             }
 
-            string folder=NewTestFolder(),file=Path.Combine(folder,"gemini-frame.png");
-            try{
-                using(var frame=new Bitmap(16,12))frame.Save(file,ImageFormat.Png);
-                var payload=json.Deserialize<Dictionary<string,object>>(GeminiChat.BuildPayload(new[]{file,file},"mesh changed",cast,false,System.Threading.CancellationToken.None));
+            using(var frame=new Bitmap(16,12))using(var bytes=new MemoryStream()){
+                frame.Save(bytes,ImageFormat.Jpeg);
+                string jpeg=Convert.ToBase64String(bytes.ToArray());
+                var payload=json.Deserialize<Dictionary<string,object>>(GeminiChat.BuildPayload(new[]{jpeg,jpeg},
+                    "active window changed",cast,false,true,System.Threading.CancellationToken.None));
                 var content=(System.Collections.IList)payload["input"];
-                Need((string)payload["model"]=="gemini-4-hydrogen"&&(bool)payload["stream"]&&!(bool)payload["store"],"Use only stateless streamed Hydrogen");
+                Need((string)payload["model"]==GeminiChat.Model&&(bool)payload["stream"]&&!(bool)payload["store"],"Use one stateless Gemini model with streamed output");
                 Need(content.Count==5&&(string)((Dictionary<string,object>)content[1])["mime_type"]=="image/jpeg"
                     &&((string)((Dictionary<string,object>)content[0])["text"]).Contains("Frame 1 of 2")
-                    &&((string)((Dictionary<string,object>)content[2])["text"]).Contains("Frame 2 of 2")
-                    &&!json.Serialize(content).Contains("gemini-frame.png"),"Payload contains chronological inline images without local filenames");
-            }finally{File.Delete(file);Directory.Delete(folder);}
+                    &&((string)((Dictionary<string,object>)content[2])["text"]).Contains("Frame 2 of 2"),"Payload contains ordered in-memory frames");
+                string voice=(string)payload["system_instruction"];
+                Need(voice.Contains("乌鸦话密")&&voice.Contains("老鼠多数时候")&&!voice.Contains("猫像刚睡醒"),
+                    "The prompt gives each present pet its own voice guide");
+                var other=json.Deserialize<Dictionary<string,object>>(GeminiChat.BuildPayload(new[]{jpeg},
+                    "test",new[]{PetKind.Cat,PetKind.Dog},true,false,System.Threading.CancellationToken.None));
+                string otherVoice=(string)other["system_instruction"];
+                Need(otherVoice.Contains("Cat sounds half awake")&&otherVoice.Contains("Old Dog is warm")&&
+                    !otherVoice.Contains("Crow is quick"),"Cat and old dog get different speech profiles");
+            }
+            Need(ScreenDialogueWindow.Protected("Chrome","API 密钥 | Google AI Studio")
+                &&ScreenDialogueWindow.Protected("CredentialUIBroker","Windows")
+                &&!ScreenDialogueWindow.Protected("ChatGPT","ChatGPT"),"Sensitive foreground windows are excluded");
+            var blank=new ScreenDialogueFrame("",new int[20],false);
+            var pixels=new int[20];pixels[9]=0xFFFFFF;
+            Need(!blank.ChangedFrom(blank)&&new ScreenDialogueFrame("",pixels,true).ChangedFrom(blank),"Only meaningful frame differences trigger commentary");
+            var surface=new int[600];
+            var localized=new int[600];
+            for(int i=0;i<4;i++)localized[i]=0xFFFFFF;
+            Need(!ScreenDialogueFrame.HasMeaningfulChange(localized,surface)&&
+                ScreenDialogueFrame.HasMeaningfulChange(localized,surface,true),
+                "Recent input admits a localized visible change");
+            var freshInput=blank.WithRecentInput(true);
+            Need(freshInput.RecentInput&&Object.ReferenceEquals(blank.Colors,freshInput.Colors)&&!freshInput.ChangedFrom(blank),
+                "Stable screen images retain their encoded fingerprint while updating the input cue");
 
             using(var pixel=new PixelChat())using(var frame=new Bitmap(385,95))using(var g=Graphics.FromImage(frame)){
-                var a=pixel.SizeFor("左前腿拉长了一点。",360);
+                var firstLine=pixel.SizeFor("你看",360,180);
+                var longer=pixel.SizeFor("你看那块椅子",360,180);
+                var wrapped=pixel.SizeFor(new string('椅',22),360,180);
+                Need(longer.Width>firstLine.Width&&longer.Height==firstLine.Height&&wrapped.Height>longer.Height,
+                    "Bubble grows across the visible line first and taller only after the text wraps");
+                var a=pixel.SizeFor("左前腿拉长了一点。",360,180);
                 Need(a.Width>80&&a.Width<=360&&a.Width%2==0,"Pixel text has stable scaled bounds");
                 var box=new Rectangle(new Point(12,8),a);
-                pixel.Draw(g,box,"左前腿拉长",false,a.Width/2);
+                pixel.Draw(g,box,PetKind.Crow,false,a.Width/2);
                 Need(frame.GetPixel(a.Width/2+12,12).A==255&&frame.GetPixel(12,8).A==0,"Pixel bubble has a transparent stepped corner");
+                var colors=new HashSet<int>();
+                foreach(PetKind species in Enum.GetValues(typeof(PetKind))){
+                    g.Clear(Color.Transparent);
+                    pixel.Draw(g,box,species,false,a.Width/2);
+                    colors.Add(frame.GetPixel(a.Width/2+12,13).ToArgb());
+                }
+                Need(colors.Count==4,"Each pet has its own chat bubble color");
             }
             foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
                 Cue cue=PetSpeech.Sample(kind,"哎",0);
@@ -222,15 +317,6 @@ namespace DeskTrio {
             Need(PetSpeech.Plan(PetKind.Crow,"……！").Length==0,"Punctuation alone is silent");
             foreach(int point in rat)Need(char.IsLetterOrDigit(sameLine[point]),"Accent starts only on visible text");
             const string testKey="test-key-not-for-a-service";
-            Need(GeminiKey.Select(testKey,_=>{throw new InvalidOperationException("Environment must not override the saved key");})==testKey,
-                "Saved user Key is preferred");
-#if PERSONAL_EDITION
-            Need(GeminiKey.ValueName=="GeminiApiKey"&&GeminiKey.Select("",name=>
-                name=="GOOGLE_API_KEY"?testKey:null)==testKey,"Personal edition can reuse the local key configuration");
-#else
-            Need(GeminiKey.ValueName=="GeminiApiKeyPublic"&&GeminiKey.Select("",name=>testKey)=="",
-                "Public edition starts without a key, even if the computer has Gemini environment variables");
-#endif
             byte[] sealedKey=GeminiKey.Seal(testKey);
             Need(GeminiKey.Unseal(sealedKey)==testKey&&GeminiKey.Unseal(null)=="","Gemini key round trips using Windows user protection");
             Need(System.Text.Encoding.UTF8.GetString(sealedKey).IndexOf(testKey,StringComparison.Ordinal)<0,"Gemini key is not stored as plain text");
@@ -348,7 +434,7 @@ namespace DeskTrio {
                     crow.ForageAt(new V(80,60),icon,area);
                     bool rested=false;
                     for(int tick=0;tick<4000&&crow.Phase!=Phase.Idle;tick++){crow.Update(.01,area,crow.Pos,false,false);rested|=crow.Act==HabitatAct.NestRest&&crow.Phase==Phase.AtTarget;}
-                    Need(rested,"Crow did not settle in its nest");
+                    Need(rested==(i>=2),"Crow must rest exactly when its nest has at least three finds");
                     memory.SaveIfChanged(crow);
                 }
                 string save=Path.Combine(dir,"crow-nest.bin");byte[] saved=File.ReadAllBytes(save);
@@ -373,6 +459,47 @@ namespace DeskTrio {
                 Directory.Delete(dir);
             }
         }
+        static void CheckTunnelMemory(Size area){
+            var original=new Pet(PetKind.Rat,new V(210,175),129);
+            original.Begin(Job.Habitat,area,original.Pos);
+            for(int tick=0;tick<5000&&original.Act!=HabitatAct.RestInside;tick++)
+                original.Update(.01,area,original.Pos,false,false);
+            Need(original.HasHole&&original.HasTunnelExit&&original.Act==HabitatAct.RestInside,
+                "A newly built tunnel has two mouths before the rat disappears");
+            bool entry=original.UsingTunnelExit;
+            using(var bytes=new MemoryStream()){
+                using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true))original.WriteHome(writer,area);
+                bytes.Position=0;
+                var resized=new Size(840,510);
+                var restored=new Pet(PetKind.Rat,new V(185,140),223);
+                using(var reader=new BinaryReader(bytes,System.Text.Encoding.UTF8,true))restored.ReadHome(reader,resized);
+                Need(restored.HasHole&&restored.HasTunnelExit&&restored.BurrowScale==0&&restored.UsingTunnelExit==entry,
+                    "Saved underground traversal retains both openings and the entrance");
+                for(int tick=0;tick<1000&&restored.Act!=HabitatAct.LeaveHole;tick++)
+                    restored.Update(.01,resized,restored.Pos,false,false);
+                Need(restored.Act==HabitatAct.LeaveHole&&restored.UsingTunnelExit!=entry&&
+                    (restored.Pos-restored.Hole(resized)).Length<49,
+                    "A saved rat emerges from its other opening on the resized screen");
+            }
+            using(var bytes=new MemoryStream()){
+                using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true)){
+                    writer.Write(1);writer.Write((byte)PetKind.Rat);
+                    writer.Write(true);writer.Write(true);writer.Write(.16);writer.Write(false);
+                    writer.Write(false);writer.Write(0d);writer.Write(0d);
+                    writer.Write(false);writer.Write(0d);writer.Write(0d);writer.Write(false);
+                }
+                bytes.Position=0;
+                var legacy=new Pet(PetKind.Rat,new V(170,160),87);
+                using(var reader=new BinaryReader(bytes,System.Text.Encoding.UTF8,true))legacy.ReadHome(reader,area);
+                Need(legacy.HasHole&&!legacy.HasTunnelExit&&Math.Abs(legacy.Hole(area,false).Y-area.Height*.16)<.01,
+                    "A legacy single opening retains its old location");
+                legacy.Begin(Job.Habitat,area,legacy.Pos);
+                for(int tick=0;tick<5000&&legacy.Phase!=Phase.Idle;tick++)legacy.Update(.01,area,legacy.Pos,false,false);
+                Need(legacy.HasTunnelExit&&legacy.Phase==Phase.Idle,"A legacy rat builds its missing second opening");
+            }
+        }
+
+
         static void CheckHabitatTrips(){
             var area=new Size(680,430);
             foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
@@ -380,15 +507,20 @@ namespace DeskTrio {
                 var p=new Pet(kind,new V(205,180),104);
                 for(int visit=0;visit<2;visit++){
                     p.Begin(Job.Habitat,area,p.Pos);var seen=new HashSet<HabitatAct>();bool inside=false;
+                    V entered=new V(),emerged=new V();
                     for(int i=0;i<5000&&p.Phase!=Phase.Idle;i++){
+                        if(p.Act==HabitatAct.EnterHole)entered=p.Hole(area);
+                        if(p.Act==HabitatAct.LeaveHole)emerged=p.Hole(area);
                         seen.Add(p.Act);inside|=p.BurrowScale==0;p.Update(.01,area,p.Pos,false,false);
                     }
                     Need(p.Phase==Phase.Idle,"Unfinished habitat visit "+kind);
                     if(kind==PetKind.Dog)Need(visit==0?seen.Contains(HabitatAct.Bury)&&p.HasBurial:seen.Contains(HabitatAct.Chew)&&!p.HasBurial,"Bone retrieval");
-                    if(kind==PetKind.Rat)Need(inside&&p.HasHole&&seen.Contains(HabitatAct.LeaveHole),"Incomplete burrow trip");
+                    if(kind==PetKind.Rat)Need(inside&&p.HasHole&&p.HasTunnelExit&&seen.Contains(HabitatAct.LeaveHole)&&
+                        Math.Abs(entered.X-emerged.X)>area.Width*.8,"Rat must disappear into one mouth and emerge from the other");
                     if(kind==PetKind.Cat)Need(seen.Contains(HabitatAct.CatNap),"Missing nap");
                 }
             }
+            CheckTunnelMemory(area);
             var edges=new HashSet<int>();int angled=0;
             for(int seed=0;seed<48;seed++){
                 var p=new Pet(PetKind.Cat,new V(280,200),seed);p.Begin(Job.Fetch,area,p.Pos);p.MouthCarry=false;
@@ -424,6 +556,7 @@ namespace DeskTrio {
             forager.ClearNest();
             CheckShellIcons();
             CheckNestMemory();
+            CheckNestLayout();
             var art=new PaperArt();int previous=0;
             for(int deck=0;deck<3;deck++){
                 var backgrounds=new HashSet<int>();
@@ -446,6 +579,24 @@ namespace DeskTrio {
                     }
                     Need(lifted&&woven&&pet.NestSticks==Math.Min(8,trip+1),"Nest failed to grow one twig per trip");
                 }
+            }
+        }
+        static void CheckNestLayout(){
+            for(int i=1;i<Pet.NestCapacity;i++){
+                V gap=Pet.NestSlot(i)-Pet.NestSlot(i-1);
+                Need(Math.Abs(gap.X)<=10&&Math.Abs(gap.Y)<=8,"Nest skips a neighboring slot");
+            }
+            var center=new V(40,30);
+            using(var painter=new Painter())
+            using(var image=new Bitmap(80,60))
+            using(var g=Graphics.FromImage(image)){
+                var finds=new List<NestIcon>{null,null};
+                painter.DrawNest(g,center,finds);
+                Need(image.GetPixel(40,30).A==0,"Two finds look like a completed roost");
+                finds.Add(null);
+                painter.DrawNest(g,center,finds);
+                Need(image.GetPixel(40,30).A==255&&image.GetPixel(40,41).A==255,
+                    "Three finds did not create a bed with a front rim");
             }
         }
         static void CheckWinter(){

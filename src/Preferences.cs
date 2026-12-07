@@ -7,8 +7,16 @@ namespace DeskTrio {
     sealed class PetOptions {
         public int First=20,Min=20,Max=40;
         public bool AllowGrab=true,AllowPetDrag=true,RandomGrab,UseColors;
-        public bool ChatEnabled=true,ChatVoice=true;
+        public bool ChatVoice=true,GeminiObserve;
         public ChatFrequency Frequency=ChatFrequency.Medium;
+        public int ChatHoldSeconds=ChatPlayback.DefaultHoldSeconds;
+        const int AllCalls=15;
+        int callMask=AllCalls;
+        public bool CallsEnabled(PetKind kind){return (callMask&(1<<(int)kind))!=0;}
+        public void SetCalls(PetKind kind,bool enabled){
+            int bit=1<<(int)kind;
+            callMask=enabled?callMask|bit:callMask&~bit;
+        }
         public Color[] Colors=(Color[])Defaults.Clone();
         public static readonly Color[] Defaults={
             Color.FromArgb(165,107,90),Color.FromArgb(228,166,162),Color.FromArgb(34,35,42),
@@ -30,25 +38,29 @@ namespace DeskTrio {
             AllowPetDrag=Read(key,"AllowPetDrag",1,0,1)==1;
             AllowGrab=Read(key,"Task_CanAttackMouse",1,0,1)==1;RandomGrab=Read(key,"AttackRandomly",0,0,1)==1;
             UseColors=Read(key,"UseCustomColors",0,0,1)==1;
-            ChatEnabled=Read(key,"PetChatEnabled",1,0,1)==1;
+            callMask=Read(key,"PetCallMask",AllCalls,0,AllCalls);
             ChatVoice=Read(key,"PetChatVoice",1,0,1)==1;
+            GeminiObserve=Read(key,"GeminiObserveForeground",0,0,1)==1;
             Frequency=(ChatFrequency)Read(key,"ChatFrequency",1,0,2);
+            ChatHoldSeconds=Read(key,"ChatHoldSeconds",ChatPlayback.DefaultHoldSeconds,2,12);
             for(int i=0;i<Colors.Length;i++)Colors[i]=Color.FromArgb(unchecked((int)0xff000000)|Read(key,"Color"+i,Defaults[i].ToArgb()&0xffffff,0,0xffffff));
         }
         public void Save(string key){
             string[] names={"FirstWanderTimeSeconds","MinWanderingTimeSeconds","MaxWanderingTimeSeconds","Task_CanAttackMouse","AttackRandomly","UseCustomColors","AllowPetDrag"};
             int[] values={First,Min,Max,AllowGrab?1:0,RandomGrab?1:0,UseColors?1:0,AllowPetDrag?1:0};
             for(int i=0;i<names.Length;i++)Registry.SetValue(key,names[i],values[i],RegistryValueKind.DWord);
-            Registry.SetValue(key,"PetChatEnabled",ChatEnabled?1:0,RegistryValueKind.DWord);
-            Registry.SetValue(key,"PetChatVoice",ChatVoice?1:0,RegistryValueKind.DWord);
-            Registry.SetValue(key,"ChatFrequency",(int)Frequency,RegistryValueKind.DWord);
             for(int i=0;i<Colors.Length;i++)Registry.SetValue(key,"Color"+i,Colors[i].ToArgb()&0xffffff,RegistryValueKind.DWord);
+            Registry.SetValue(key,"PetCallMask",callMask,RegistryValueKind.DWord);
+            Registry.SetValue(key,"PetChatVoice",ChatVoice?1:0,RegistryValueKind.DWord);
+            Registry.SetValue(key,"GeminiObserveForeground",GeminiObserve?1:0,RegistryValueKind.DWord);
+            Registry.SetValue(key,"ChatFrequency",(int)Frequency,RegistryValueKind.DWord);
+            Registry.SetValue(key,"ChatHoldSeconds",ChatHoldSeconds,RegistryValueKind.DWord);
         }
     }
 
     sealed class OptionsDialog:Form {
         readonly NumericUpDown first,min,max;
-        readonly CheckBox grab,random,custom;
+        readonly CheckBox random,custom;
         readonly Button[] swatches=new Button[PetOptions.Defaults.Length];
         static Label LabelAt(string s,int x,int y,int w){return new Label{Text=Lang.T(s),Left=x,Top=y,Width=w,Height=22};}
         NumericUpDown Seconds(string name,int y,int n,int low){
@@ -68,9 +80,7 @@ namespace DeskTrio {
             max=Seconds("两次自主活动之间 · 最长散步",82,options.Max,1);
             min.ValueChanged+=(s,e)=>{if(max.Value<min.Value)max.Value=min.Value;};
             max.ValueChanged+=(s,e)=>{if(min.Value>max.Value)min.Value=max.Value;};
-            grab=Toggle("允许叼住指针",124,options.AllowGrab);
-            random=Toggle("偶尔主动叼指针",151,options.RandomGrab);random.Enabled=grab.Checked;
-            grab.CheckedChanged+=(s,e)=>random.Enabled=grab.Checked;
+            random=Toggle("偶尔主动叼指针",124,options.RandomGrab);random.Enabled=options.AllowGrab;
             custom=Toggle("使用自定义配色",195,options.UseColors);
             string[] labels={"身体","爪脚","深色细节"};
             for(int c=0;c<3;c++)Controls.Add(LabelAt(labels[c],104+c*75,232,74));
@@ -94,7 +104,7 @@ namespace DeskTrio {
         }
         public void Apply(PetOptions o){
             o.First=(int)first.Value;o.Min=(int)min.Value;o.Max=(int)max.Value;
-            o.AllowGrab=grab.Checked;o.RandomGrab=random.Checked;o.UseColors=custom.Checked;
+            o.RandomGrab=random.Checked;o.UseColors=custom.Checked;
             for(int i=0;i<swatches.Length;i++)o.Colors[i]=swatches[i].BackColor;
         }
     }
