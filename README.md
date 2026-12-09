@@ -12,6 +12,9 @@ A crow, an old dog, a cat, and a rat live on your Windows desktop. They carry no
 4. Right-click a note or picture to close it. Use the bundled **tips** and **photos** folders for your own notes and images.
 5. Open **Food & Toys** to drag snacks and toys onto the desktop. Use **Quit Desktop Pets** in the control window to end the session.
 
+- Shake a held pet and release it to see it wobble, fall and get up. Each animal reacts differently when you chase it.
+- Pets can store up to three portions of food and steal from one another. When the owner catches a thief, it has a 70% chance of keeping the food.
+
 ### Optional Gemini API
 
 Everyday pet activity works offline. For AI commentary, open **Settings → AI dialogue → Enter API key** and enter your own [Gemini API key](https://aistudio.google.com/apikey). Enable **AI desktop commentary** to let Gemini analyze reduced images of the foreground window and generate lines for the pets. The download contains no key and commentary starts off. Voice, comment frequency, and how long the text stays after typing can be adjusted in Settings.
@@ -33,6 +36,9 @@ The Mac edition includes all four pets, notes and photos, and earlier versions o
 3. 开启拖动后，按住宠物可以把它提起来。被宠物叼住鼠标时，用力甩动或按 Esc 挣脱。两项交互可在设置里独立开关。
 4. 右键便签或图片可关闭。自定义便签和图片分别放进 **tips**、**photos** 文件夹。
 5. 打开**食物与玩具**，把零食或玩具拖到桌面。要退出，点控制窗底部的**退出程序**。
+
+- 抓住桌宠来回甩，再松手，可以看到它摇晃、倒下和爬起来。被鼠标追赶时，四只动物各有自己的反应。
+- 每只动物可藏最多三份食物，也会偷吃。被主人撞见时，主人有 70% 的概率抢回食物。
 
 ### 可选 Gemini API
 

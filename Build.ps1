@@ -10,6 +10,7 @@ foreach($name in 'WindowsBase','UIAutomationClient','UIAutomationTypes'){$opts+=
 $icon=Join-Path $src 'crow-head.ico'
 $opts+=@('/win32icon:'+$icon)
 $opts+=('/resource:'+$icon+',crow-head.ico')
+$opts+=('/resource:'+(Join-Path $src 'poses/eyes.bin')+',eyes.bin')
 foreach($pet in 'rat','cat','crow'){$opts+=('/resource:'+(Join-Path $src "poses/$pet.png")+",$pet.png")}
 foreach($cue in 'Step','Rustle','Grab','Squeak','Mew','Caw','Bark'){
     $opts+=('/resource:'+(Join-Path $src "sounds/$cue.wav")+",sounds.$cue.wav")
