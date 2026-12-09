@@ -2,6 +2,10 @@
 
 A crow, an old dog, a cat, and a rat live on your Windows desktop. They carry notes and pictures, get into little scuffles, and make their own places to rest. The crow builds a nest from icon copies, the dog buries a bone, the cat naps behind a desktop icon, and the rat travels between two burrow openings.
 
+https://github.com/user-attachments/assets/5a3740b8-0f6e-4f58-bfc7-cf5bf3039bd3
+
+[Download the film in 1080p · 下载高清演示视频](https://github.com/KalenUNA/desktop-pets/releases/download/windows-2026.12.09/Desktop.Pets.-.Chiheng.Zhang.mp4)
+
 **[Download for Windows (ZIP)](https://github.com/KalenUNA/desktop-pets/raw/refs/heads/main/Desktop%20Pets.zip)** · **[Download for Mac (limited features)](https://github.com/KalenUNA/desktop-pets-mac)**
 
 ### Windows controls
