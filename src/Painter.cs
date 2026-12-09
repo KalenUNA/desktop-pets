@@ -24,15 +24,18 @@ namespace DeskTrio {
             if(atlases.TryGetValue(kind,out atlas)){atlases.Remove(kind);atlas.Dispose();}
         }
         // Keep one indexed sheet per visible species and expand only the current pose for GDI.
-        sealed class PoseAtlas:IDisposable {
+        sealed partial class PoseAtlas:IDisposable {
             readonly Stream source;
             readonly Bitmap sheet;
             Bitmap frame;
             int lastColumn=-1,lastRow=-1;
+            readonly PetKind kind;
+            bool lastBareEyes;
             readonly Dictionary<int,int> tint;
             readonly int[] rowPixels;
             readonly Color originalBody,originalInk,newBody,newInk;
             public PoseAtlas(PetKind kind,PetOptions options){
+                this.kind=kind;
                 source=Assembly.GetExecutingAssembly().GetManifestResourceStream(kind.ToString().ToLowerInvariant()+".png");
                 try{
                     sheet=new Bitmap(source);
@@ -66,12 +69,15 @@ namespace DeskTrio {
                     }
                 }finally{bitmap.UnlockBits(data);}
             }
-            public Bitmap Frame(int column,int row){
-                if(column!=lastColumn||row!=lastRow){
+            public Bitmap Frame(int column,int row,bool bareEyes){
+                if(column!=lastColumn||row!=lastRow||bareEyes!=lastBareEyes){
                     Bitmap next=sheet.Clone(new Rectangle(column*96,row*72,96,72),PixelFormat.Format32bppArgb);
-                    if(tint!=null){try{TintFrame(next);}catch{next.Dispose();throw;}}
+                    try{
+                        if(bareEyes)RestoreEyeFeathersOrFur(next,column,row);
+                        if(tint!=null)TintFrame(next);
+                    }catch{next.Dispose();throw;}
                     if(frame!=null)frame.Dispose();
-                    frame=next;lastColumn=column;lastRow=row;
+                    frame=next;lastColumn=column;lastRow=row;lastBareEyes=bareEyes;
                 }
                 return frame;
             }
@@ -98,16 +104,31 @@ namespace DeskTrio {
                 Pad(g,firefly.Pos,glow*.7,glow*.7,Color.Khaki);
             }
             foreach(Mark m in p.Marks){
-                double r=Math.Min(1.9,.38+m.Life*.51);
+                double r=m.Weight*Math.Min(1.75,.18+m.Life*.61);
                 if(m.FromOutside==Season.Spring){
                     Pad(g,m.Pos,r*1.35,r,Color.LightPink);
                     if(m.Accent){Pad(g,m.Pos+new V(-1.5,-1),r,r,Color.MistyRose);Pad(g,m.Pos+new V(1,-1),.8,.8,Color.Khaki);}
                 }else if(m.FromOutside==Season.Autumn&&m.Accent){
-                    Stroke(g,Color.Peru,(float)r,m.Pos-new V(2,1),m.Pos+new V(2,0));
+                    Stroke(g,Color.Peru,(float)r,m.Pos-new V(2,1),m.Pos+new V(2,0)); 
                 }else{
-                    Color ink=m.Snow?Color.WhiteSmoke:Color.SaddleBrown;
-                    Pad(g,m.Pos,r,r*.74,ink);
-                    if(m.Snow)Pad(g,m.Pos+new V(2*Math.Cos(m.Yaw),2*Pet.K*Math.Sin(m.Yaw)),r*.52,r*.5,Color.LightSteelBlue);
+                    Color ink=m.Snow?Color.FromArgb(216,225,229):Color.FromArgb(129,106,87);
+                    V forward=new V(Math.Cos(m.Yaw),Pet.K*Math.Sin(m.Yaw));
+                    V across=new V(-Math.Sin(m.Yaw),Pet.K*Math.Cos(m.Yaw));
+                    if(p.Kind==PetKind.Crow&&r>.85){
+                        V joint=m.Pos-forward*(.55*r);
+                        using(var toe=new Pen(ink,(float)Math.Max(.7,r*.60))){
+                            for(int i=-1;i<=1;i++)
+                                g.DrawLine(toe,joint.Point,(m.Pos+(forward*(i==0?1.55:1.0)+across*i)*r).Point);
+                        }
+                    }else{
+                        double scale=p.Kind==PetKind.Rat?.61:p.Kind==PetKind.Cat?.84:1;
+                        Pad(g,m.Pos,r*scale,r*scale*.73,ink);
+                        if(scale>=.8&&r>1.05){
+                            V toes=m.Pos+forward*(1.35*r);
+                            Pad(g,toes+across*(r*.70),r*.38,r*.36,ink);
+                            Pad(g,toes-across*(r*.70),r*.38,r*.36,ink);
+                        }
+                    }
                 }
             }
         }
@@ -118,24 +139,21 @@ namespace DeskTrio {
         public void DrawLifted(Graphics g,Pet p,double lift,double elapsed,double sway,double landing=0){
             DrawGround(g,p);
             bool rigid=p.Kind==PetKind.Dog;
-            double fall=Pet.Clamp(landing/(rigid?1:.55),0,1);
+            double fall=Pet.Clamp(landing/(p.Job==Job.Dizzy?Pet.DizzyContact:rigid?1:.55),0,1);
             double airborne=1-fall*fall;
             double catchWeight=rigid?0:lift*LandingPulse(landing,.48,.73);
             double rebound=rigid?0:lift*LandingPulse(landing,.60,1);
             double held=lift*airborne;
-            double stretch=p.Kind==PetKind.Cat?.14:p.Kind==PetKind.Rat?.09:.10;
-            double height=rigid?1:(1+stretch*held)/(1+.043*catchWeight);
-            double idleSway=rigid?0:5*Math.Sin(elapsed*8);
-            double bend=rigid?0:held*(sway*.29+5*Math.Cos(elapsed*7))+rebound*sway*.12;
-            double tilt=held*(sway+idleSway)+Math.Cos(p.DrawBody)*(5.5*catchWeight-3*rebound);
+            double bend=rigid?0:held*sway*.30;
+            double tilt=-sway*held+Math.Cos(p.DrawBody)*(4*catchWeight-2*rebound);
+            double swingX=held*sway*(rigid?.12:.33);
             double rise=(rigid?15:p.Kind==PetKind.Cat?24:p.Kind==PetKind.Crow?21:19)*held
                 -1.6*catchWeight+(p.Kind==PetKind.Rat?4:5.5)*rebound;
-            var pivot=p.Pos+new V(0,-16*airborne);
+            var pivot=p.Pos+new V(0,-26*airborne);
             var state=g.Save();
             using(var shape=new Matrix()){
-                shape.Translate((float)pivot.X,(float)(pivot.Y-rise));
+                shape.Translate((float)(pivot.X+swingX),(float)(pivot.Y-rise));
                 shape.Rotate((float)tilt);
-                shape.Scale((float)(1/height),(float)height);
                 shape.Translate((float)-pivot.X,(float)-pivot.Y);
                 g.MultiplyTransform(shape);
                 // The body can rebound above the paws that have already caught the ground.
@@ -185,11 +203,12 @@ namespace DeskTrio {
             double topOfFrame=Math.Round(p.Pos.Y-p.PlayHop)-50;
             if(Math.Abs(bend)<.2)bend=0;
             foreach(Foot f in drawFeet){
-                V dangle=new V();
+                bool kicking=f.Offset.X>=0&&f.Offset.Y*Math.Cos(p.Body)>=0;
+                V dangle=kicking?p.PlayPaw:new V();
                 if(held>0){
                     double phase=elapsed*11+f.Offset.X*.09+f.Offset.Y*.20;
-                    double reach=p.Kind==PetKind.Cat?7:p.Kind==PetKind.Crow?5:3;
-                    dangle=new V(held*(3.2*Math.Sin(phase)+bend*.18),held*(reach+2*Math.Cos(phase)));
+                    double reach=p.Kind==PetKind.Cat?(f.Offset.X<0?5:3):p.Kind==PetKind.Crow?3:2;
+                    dangle=new V(held*(1.4*Math.Sin(phase)+bend*(f.Offset.X<0?.95:.55)),held*(reach+.8*Math.Cos(phase)));
                 }
                 if(toPose!=null){
                     bool first=p.Kind==PetKind.Crow?f.Offset.Y*Math.Cos(p.Body)>=0:f.Offset.X>0;
@@ -219,16 +238,76 @@ namespace DeskTrio {
                 } else Stroke(g,coat,3.3f,root,(root+end)*.5+new V(-.8*Math.Cos(p.Body),-.5),end);
                 Pad(g,BendPoint(FootTip(f,1,0,.6),topOfFrame,bend)+dangle,2.65,1.7,coat);
             }
-            if(p.Kind==PetKind.Dog){DrawDog(g,p);return;}
+            if(p.PickupAngle!=0){
+                var posture=g.Save();V pivot=p.ShoulderPivot;
+                g.TranslateTransform((float)pivot.X,(float)pivot.Y);
+                g.RotateTransform((float)(p.PickupAngle*180/Math.PI));
+                g.TranslateTransform((float)-pivot.X,(float)-pivot.Y);
+                DrawTorso(g,p,bend);g.Restore(posture);
+            }else DrawTorso(g,p,bend);
+        }
+        void DrawTorso(Graphics g,Pet p,double bend,FallPose? fall=null){
+            if(p.Kind==PetKind.Dog){DrawDog(g,p,fall);DrawPosedCall(g,p,fall);return;}
             int colIndex=(((int)Math.Round(p.Body*32/(2*Math.PI))%32)+32)%32;
             int row=(int)Pet.Clamp(Math.Round(Pet.Wrap(p.Head-p.Body)/(Math.PI/9))+4,0,8)+(p.Lean>.5?9:0);
-            var dst=new Rectangle((int)Math.Round(p.Pos.X)-48,(int)Math.Round(p.Pos.Y-p.PlayHop)-50,96,72);
+            var dst=new Rectangle((int)Math.Round(p.Pos.X+p.PlayReach.X)-48,(int)Math.Round(p.Pos.Y+p.PlayReach.Y-p.PlayHop)-50,96,72);
             PoseAtlas atlas;
             if(!atlases.TryGetValue(p.Kind,out atlas))atlases[p.Kind]=atlas=new PoseAtlas(p.Kind,palette);
-            DrawBentFrame(g,atlas.Frame(colIndex,row),dst,bend);
+            bool dizzy=p.Shaken||p.Job==Job.Dizzy;
+            var frame=atlas.Frame(colIndex,row,dizzy&&(p.Kind==PetKind.Cat||p.Kind==PetKind.Crow));
+            if(fall.HasValue)DrawFallingFrame(g,p,frame,dst,fall.Value);
+            else DrawBentFrame(g,frame,dst,bend);
+            if(dizzy)DrawAtlasEyes(g,p,colIndex,row,dst,bend,fall);
+            DrawPosedCall(g,p,fall);
+        }
+        void DrawPosedCall(Graphics g,Pet p,FallPose? fall){
+            if(p.CallStrength<.09)return;
+            if(!fall.HasValue){DrawCall(g,p);return;}
+            var state=g.Save();
+            V offset=fall.Value.Offset(p,p.Tip.X);
+            g.TranslateTransform((float)offset.X,(float)offset.Y);
+            DrawCall(g,p);g.Restore(state);
+        }
+        void DrawCall(Graphics g,Pet p){
+            double voice=p.CallStrength;if(voice<.09)return;
+            double yaw=p.DrawHead;V forward=new V(Math.Cos(yaw),Pet.K*Math.Sin(yaw));
+            V tip=p.Tip+p.PlayReach+new V(0,-p.PlayHop);
+            Color[] colors=palette!=null&&palette.UseColors?palette.Colors:PetOptions.Defaults;
+            Color ink=colors[3*(int)p.Kind+2];
+            // From behind, the crown hides the jaw. Sound still travels forward.
+            if(Math.Sin(yaw)>-.48||Math.Abs(forward.X)>.53){
+                V hinge=tip-forward*(p.Kind==PetKind.Crow?15:5);
+                V down=new V(0,voice*(p.Kind==PetKind.Crow?6:p.Kind==PetKind.Dog?5:p.Kind==PetKind.Cat?3:1.4));
+                if(p.Kind==PetKind.Crow){
+                    V jawTip=tip-forward*1.7+down;
+                    V side=new V(-forward.Y,forward.X).Unit*(1.25+Math.Abs(forward.Y));
+                    Feather(g,ink,hinge-side,hinge+side,jawTip);
+                    if(Math.Abs(forward.X)<.48){
+                        V half=new V(2.3,0);
+                        Feather(g,ControlPaintDark(ink),tip-half,tip+half,jawTip);
+                    }
+                }else{
+                    if(p.Kind!=PetKind.Rat){
+                        V opening=tip-forward*2+down*.54;
+                        Pad(g,opening,p.Kind==PetKind.Dog?2.8:1.7,Math.Max(.7,down.Y*.52),ink);
+                    }
+                    Stroke(g,ink,p.Kind==PetKind.Dog?2.8f:1.5f,hinge,hinge+forward*2+down,tip-forward+down);
+                    if(p.Kind==PetKind.Rat)Pad(g,tip+forward*voice+new V(0,1),1.8,1.4,Color.FromArgb(230,173,173));
+                }
+            }
+            V axis=forward.Unit,across=new V(-axis.Y,axis.X);
+            int rays=p.Kind==PetKind.Rat?2:3;
+            for(int i=0;i<rays;i++){
+                double spread=i-(rays-1)*.5;
+                V ray=(axis+across*(spread*.45)).Unit;
+                V from=tip+ray*(5+3*voice)+across*spread*2;
+                V to=from+ray*(2+voice*(p.Kind==PetKind.Rat?2:4));
+                Stroke(g,Color.FromArgb(173,126,68),1.8f,from,to);
+            }
         }
         public void DrawResident(Graphics g,Pet p,Size world){
             DrawGround(g,p);
+            if(p.Job==Job.Dizzy){DrawDizzy(g,p);return;}
             if(p.Kind==PetKind.Cat&&p.BedMask!=null&&p.Job==Job.Habitat&&
                 (p.Act==HabitatAct.SeekBed||p.Act==HabitatAct.CatNap||p.Act==HabitatAct.LeaveBed)){
                 DrawCatAtIcon(g,p,world);return;
@@ -290,37 +369,38 @@ namespace DeskTrio {
             // The beak holds one edge. Facing left never mirrors text or logos.
             DrawNestIcon(g,item,(int)Math.Round(at.X)+(side<0?-size+1:-1),(int)Math.Round(at.Y)-size/2);
         }
-        static readonly Color nestBark=Color.FromArgb(95,70,51);
-        static readonly Color nestFiber=Color.FromArgb(162,123,84);
-        void DrawNestPiece(Graphics g,NestIcon item,V at){
-            // An icon's transparent corners still sit on a small bundle of fibers.
-            Stroke(g,nestBark,2.6f,at+new V(-6,2),at+new V(0,4),at+new V(6,1));
-            Stroke(g,nestFiber,1.3f,at+new V(-5,0),at+new V(1,2),at+new V(5,-2));
-            if(item!=null)DrawNestIcon(g,item,(int)Math.Round(at.X)-5,(int)Math.Round(at.Y)-5);
+        void DrawNestPiece(Graphics g,NestIcon item,V at,double angle){
+            var state=g.Save();
+            g.TranslateTransform((float)Math.Round(at.X),(float)Math.Round(at.Y));
+            g.RotateTransform((float)angle);
+            if(item!=null)DrawNestIcon(g,item,-5,-5);
+            else{
+                Color bark=Color.FromArgb(114,82,56),tip=Color.FromArgb(169,126,82);
+                Stroke(g,bark,2,new V(-12,2),new V(0,0),new V(11,2));
+                Stroke(g,tip,1,new V(-6,1),new V(1,-1),new V(8,0));
+                Stroke(g,bark,1,new V(1,0),new V(5,-4));
+            }
+            g.Restore(state);
         }
         public void DrawNestPlacement(Graphics g,Pet p,Size world){
             double progress=Pet.Ease(p.Time/.6);
             int side=Math.Cos(p.Head)>=0?1:-1;
             V held=p.Tip+new V(side>0?4:-4,0);
             V at=held+(p.NestDrop(world)-held)*progress;
-            if(p.Treasure!=null)DrawNestIcon(g,p.Treasure,(int)Math.Round(at.X)-5,(int)Math.Round(at.Y)-5);
-            else Twig(g,at,side);
+            double crooked=progress*(1-Pet.Ease((p.Time-1.06)/.22));
+            DrawNestPiece(g,p.Treasure,at+new V(3*crooked,-crooked),Pet.NestAngle(p.NestNextSlot)*progress+18*crooked);
         }
         public void DrawNest(Graphics g,V center,List<NestIcon> finds){
-            if(finds.Count==0)return;
-            if(finds.Count>=Pet.NestRestMinimum){
-                var state=g.Save();
-                g.SmoothingMode=SmoothingMode.None;
-                Pad(g,center,23,13,nestBark);
-                Pad(g,center+new V(0,1),21,10,nestFiber);
-                Pad(g,center+new V(0,-1),17,8,Color.FromArgb(114,83,60));
-                Stroke(g,nestBark,1.4f,center+new V(-17,1),center+new V(-9,6),
-                    center+new V(1,8),center+new V(12,6),center+new V(18,1));
-                Stroke(g,nestFiber,1.4f,center+new V(-16,5),center+new V(-8,9),
-                    center+new V(2,10),center+new V(12,8),center+new V(19,3));
-                g.Restore(state);
+            for(int i=0;i<finds.Count;i++)
+                DrawNestPiece(g,finds[i],center+Pet.NestSlot(i),Pet.NestAngle(i));
+        }
+        public void DrawFoodContest(Graphics g,V center,double time){
+            for(int i=0;i<3;i++){
+                double travel=(time*4.8+i/3.0)%1;
+                int side=i==1?-1:1;
+                V at=center+new V(side*(4+(i+2)*travel),-4-9*Math.Sin(Math.PI*travel));
+                Pad(g,at,i==2?.9:1.3,1,Color.Wheat);
             }
-            for(int i=0;i<finds.Count;i++)DrawNestPiece(g,finds[i],center+Pet.NestSlot(i));
         }
         public void HeldPaper(Graphics g,Pet p,Color color){
             V tip=p.Tip;int side=Math.Cos(p.DrawHead)>=0?1:-1;
@@ -331,16 +411,23 @@ namespace DeskTrio {
             Stroke(g,ControlPaintDark(color),1,tip+new V(side*3,4),tip+new V(side*10,5+flutter));
         }
         static Color ControlPaintDark(Color c){return Color.FromArgb(c.R*3/4,c.G*3/4,c.B*3/4);}
-        void DrawDog(Graphics g,Pet p){
+        void DrawDog(Graphics g,Pet p,FallPose? fall=null){
             var colors=palette!=null&&palette.UseColors?palette.Colors:PetOptions.Defaults;
             Color coat=colors[9],ear=Shift(Color.FromArgb(129,78,53),PetOptions.Defaults[9],coat),ink=colors[11];
             Color cream=Color.FromArgb(247,224,188);
-            V up=new V(0,-p.PlayHop),hip=p.Attach(-8,0,13)+up,chest=p.Attach(8,0,14)+up;
-            double wag=Math.Sin(p.LifeClock*(p.Phase==Phase.Move?10:5));
+            V up=p.PlayReach+new V(0,-p.PlayHop),hip=p.Attach(-8,0,13)+up,chest=p.Attach(8,0,14)+up;
+            double wag=p.Greeting?1.75*Math.Sin(p.LifeClock*16):Math.Sin(p.LifeClock*(p.Phase==Phase.Move?10:5));
             V tail=p.Attach(-17,0,14)+up,tip=p.Attach(-24,5*wag,23)+up;
-            Stroke(g,coat,6,tail,p.Attach(-21,3*wag,17)+up,tip);Pad(g,tip,2.6,2.9,cream);
+            V middle=p.Attach(-21,3*wag,17)+up;
+            if(fall.HasValue){
+                FallPose pose=fall.Value;
+                hip+=pose.Offset(p,hip.X);chest+=pose.Offset(p,chest.X);
+                tail+=pose.Offset(p,tail.X);middle+=pose.Offset(p,middle.X);tip+=pose.Offset(p,tip.X);
+            }
+            Stroke(g,coat,6,tail,middle,tip);Pad(g,tip,2.6,2.9,cream);
             Stroke(g,coat,18,hip,chest);
             V head=p.Attach(12+2*p.Lean,0,21-p.Lean)+up;
+            if(fall.HasValue)head+=fall.Value.Offset(p,head.X);
             double c=Math.Cos(p.Head),s=Math.Sin(p.Head);
             Func<double,double,double,V> at=(f,l,z)=>head+new V(c*f-s*l,Pet.K*(s*f+c*l-z));
             double near=c>=0?1:-1;
@@ -350,7 +437,11 @@ namespace DeskTrio {
                 Pad(g,at(9,0,-2),6.3,4.6,cream);
                 Pad(g,at(14,0,.4),3,2.3,ink);
                 foreach(int side in new[]{-1,1}){
-                    if(s*.63+side*c*.78>-.12)Pad(g,at(6,side*5.7,4),1.55,1.75,ink);
+                    if(s*.63+side*c*.78>-.12){
+                        V eye=at(6,side*5.7,4);
+                        if(p.Shaken||p.Job==Job.Dizzy)Spiral(g,eye);
+                        else Pad(g,eye,1.55,1.75,ink);
+                    }
                 }
             }
             V root=at(-2,near*7,5),end=at(-4,near*9,-4);
@@ -364,6 +455,6 @@ namespace DeskTrio {
                 return result;
             }
         }
-        public void Dispose(){if(bedCover!=null)bedCover.Dispose();if(diveGraphics!=null)diveGraphics.Dispose();if(diveSprite!=null)diveSprite.Dispose();foreach(var a in atlases.Values)a.Dispose();foreach(var b in brushes.Values)b.Dispose();}
+        public void Dispose(){crowSpiralEdge.Dispose();largeSpiralInk.Dispose();if(bedCover!=null)bedCover.Dispose();if(diveGraphics!=null)diveGraphics.Dispose();if(diveSprite!=null)diveSprite.Dispose();foreach(var a in atlases.Values)a.Dispose();foreach(var b in brushes.Values)b.Dispose();}
     }
 }

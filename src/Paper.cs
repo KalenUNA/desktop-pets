@@ -37,6 +37,7 @@ namespace DeskTrio {
             var old=Region;Region=clip.HasValue?new Region(clip.Value):null;if(old!=null)old.Dispose();
         }
         protected override void OnLocationChanged(EventArgs e){base.OnLocationChanged(e);ClipTrip();}
+        public bool MovedByPet;
         public event Action<Paper> ReturnRequested;
         public bool HasPicture{get{return layer!=null;}}
         public Image Photo{get{return custom!=null?custom.Image:fallback;}}

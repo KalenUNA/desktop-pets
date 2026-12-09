@@ -34,13 +34,15 @@ namespace DeskTrio {
         public static Cue Voice(PetKind kind){
             switch(kind){case PetKind.Cat:return Cue.Mew;case PetKind.Dog:return Cue.Bark;case PetKind.Crow:return Cue.Caw;default:return Cue.Squeak;}
         }
-        public void Play(Cue cue,double now){
+        public bool Play(Cue cue,double now){
             bool foot=cue==Cue.Step;
-            if(foot&&now<nextSound)return;
+            if(foot&&now<nextSound)return false;
             if(output.Play(cue,now)){
                 if(foot)nextSound=now+.155;
                 else using(var wave=Wave(cue))nextSound=now+Math.Max(.23,(wave.Length-44)/48000.0);
+                return true;
             }
+            return false;
         }
         public void Dispose(){speech.Dispose();output.Dispose();}
     }

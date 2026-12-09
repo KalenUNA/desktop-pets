@@ -12,6 +12,7 @@ namespace DeskTrio {
         bool panelBusy,ignoreMouseUp;
         V pointerOffset;
         Pet landingPet;
+        readonly CarryShake carryShake=new CarryShake();
         double placementStarted,placementSway,placementVelocity,landingStarted,landingLift;
         const double LiftSeconds=.18;
         string screenId="";
@@ -24,7 +25,7 @@ namespace DeskTrio {
             screenId=screen.DeviceName;if(!smoke)Registry.SetValue(Preferences,"PetDisplay",screenId);
             ApplyArea(screen.WorkingArea);
         }
-        static double LandingSeconds(PetKind kind){return kind==PetKind.Dog?.16:kind==PetKind.Rat?.32:.40;}
+        static double LandingSeconds(Pet p){return p.Job==Job.Dizzy?.21:p.Kind==PetKind.Dog||p.Kind==PetKind.Rat?.32:.40;}
         Rectangle PlacementBox(Pet pet){return Rectangle.Union(LocalBox(pet),ScaledBox(pet.Pos,-100,-106,200,172));}
         void AdvancePlacementSway(double dt){
             if(placing.Kind==PetKind.Dog){
@@ -43,6 +44,7 @@ namespace DeskTrio {
             V next=Pet.Keep(point,WorldSize),shift=next-pet.Pos;
             if(shift.Length<.001)return;
             if(placing==pet){
+                carryShake.Sample(next,clock.Elapsed.TotalSeconds);pet.Shaken=carryShake.Triggered;
                 if(pet.Kind==PetKind.Dog)placementSway=Pet.Clamp(placementSway-shift.X*.36,-7,7);
                 else placementVelocity=Pet.Clamp(placementVelocity-7*shift.X,-445,445);
             }
@@ -56,6 +58,7 @@ namespace DeskTrio {
             if(landingPet!=null){Invalidate(PlacementBox(landingPet));landingPet=null;}
             placing=pet;pressedPet=null;ignoreMouseUp=true;
             placementStarted=clock.Elapsed.TotalSeconds;
+            carryShake.Begin(pet.Pos,placementStarted);
             placementSway=placementVelocity=0;Invalidate(PlacementBox(pet));
         }
         bool PetPointerActive {get{return pressedPet!=null||placing!=null;}}
@@ -82,11 +85,18 @@ namespace DeskTrio {
                 landingStarted=clock.Elapsed.TotalSeconds;
                 landingLift=Pet.Ease(Pet.Clamp((landingStarted-placementStarted)/LiftSeconds,0,1));
             }
+            bool dizzy=released!=null&&released.Shaken;
             EndPlacement();
+            if(dizzy)released.BeginDizzy();
             if(released!=null&&!smoke&&!paused&&!editing)TryPetCall(released,landingStarted);
             ignoreMouseUp=true;
             Point at=PointToClient(screen);
-            if(mayClick&&click.Job!=Job.Tug&&options.AllowGrab&&Closest(ToWorld(new V(at.X,at.Y)))==click)
+            if(mayClick&&click.Job==Job.Dizzy)return true;
+            if(mayClick&&click.Job==Job.AfterPrank){
+                if(options.AllowPetDrag)click.Stop();
+                return true;
+            }
+            if(mayClick&&!IsSpeaking(click)&&!WaitingToSpeak(click)&&click.Job!=Job.Tug&&options.AllowGrab&&Closest(ToWorld(new V(at.X,at.Y)))==click)
                 Command(click,Job.Tug);
             return true;
         }
@@ -100,7 +110,7 @@ namespace DeskTrio {
             Pet pet=placing;
             pressedPet=placing=null;
             Capture=false;
-            if(pet!=null)Invalidate(PlacementBox(pet));
+            if(pet!=null){pet.Shaken=false;Invalidate(PlacementBox(pet));}
             nextNotice=playTime+2;
         }
         static readonly Color PaperColor=Color.FromArgb(250,250,248),InkColor=Color.FromArgb(42,42,42),RuleColor=Color.FromArgb(211,211,208);
@@ -231,7 +241,7 @@ namespace DeskTrio {
                 if(e.Modifiers==Keys.None&&index>=0&&index<4){SelectPortrait(pets.Find(p=>p.Kind==rosterOrder[index]));BuildControls();e.SuppressKeyPress=true;}
             };
             controls.FormClosing+=(s,e)=>{if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;controls.Hide();}};
-
+            
             headingFont=new Font(controls.Font,FontStyle.Bold);
             var captionFont=new Font(controls.Font,FontStyle.Bold);
             rosterHelp=new ToolTip();
@@ -491,6 +501,10 @@ namespace DeskTrio {
                 SettingCheck(grid,"animalCall"+kind,label,options.CallsEnabled(kind),
                     L("控制这只宠物的叫声","Toggles this pet's calls"),enabled=>{
                         options.SetCalls(kind,enabled);
+                        if(!enabled){
+                            Pet animal=ChatPet(kind);animal.CallStarted=double.NegativeInfinity;
+                            animal.CallStrength=0;Invalidate(PlacementBox(animal));
+                        }
                         if(!smoke)options.Save(Preferences);
                     });
             }

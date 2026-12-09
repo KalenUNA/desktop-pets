@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
+using System.Collections.Generic;
 
 namespace DeskTrio {
     sealed class PixelChat:IDisposable {
@@ -20,7 +21,8 @@ namespace DeskTrio {
         static readonly int[] tails={1,2,2,3};
         sealed class Tile:IDisposable {
             public Bitmap Image;
-            public string Text,MeasuredText,VisibleText;
+            public string Text,MeasuredText,VisibleText,WrappedText;
+            public int[] LineStarts;
             public int MaxWidth,MaxHeight,Tail;
             public Size Size;
             public PetKind Speaker;
@@ -31,37 +33,57 @@ namespace DeskTrio {
             measuring=Graphics.FromImage(measuringSurface);
             measuring.TextRenderingHint=TextRenderingHint.SingleBitPerPixelGridFit;
             layout.FormatFlags&=~StringFormatFlags.NoClip;
-            layout.FormatFlags|=StringFormatFlags.LineLimit;
+            layout.FormatFlags|=StringFormatFlags.LineLimit|StringFormatFlags.NoWrap;
         }
 
-        int TextHeight(string text,int innerWidth){
-            SizeF ink=measuring.MeasureString(text,font,new SizeF(innerWidth,16000),layout);
-            return Math.Max((int)Math.Ceiling(font.GetHeight(measuring)),(int)Math.Ceiling(ink.Height));
+        float LineWidth(string text){
+            return measuring.MeasureString(text,font,new SizeF(16000,16000),layout).Width;
         }
 
-        public Size SizeFor(string shown,int maxWidth,int maxHeight,bool old=false){
-            var tile=old?previous:active;
-            if(tile.MeasuredText==shown&&tile.MaxWidth==maxWidth&&tile.MaxHeight==maxHeight)return tile.Size;
-            string visible=shown.TrimEnd();
-            int usable=Math.Max(8,maxWidth/Scale-2*PadX);
-            SizeF raw=measuring.MeasureString(visible,font,new SizeF(16000,16000),layout);
-            int inner=Math.Max(10,Math.Min(usable,(int)Math.Ceiling(raw.Width)+2));
-            int lineHeight=(int)Math.Ceiling(font.GetHeight(measuring));
-            int capacity=Math.Max(lineHeight,maxHeight/Scale-2*PadY-1);
-            int height=TextHeight(visible,inner);
-            if(height>capacity){
-                int[] letters=StringInfo.ParseCombiningCharacters(visible);
-                int low=0,high=letters.Length;
-                while(low<high){
-                    int mid=(low+high)/2;
-                    if(TextHeight(visible.Substring(letters[mid]),inner)>capacity)low=mid+1;
-                    else high=mid;
-                }
-                visible=low<letters.Length?visible.Substring(letters[low]):"";
-                height=TextHeight(visible,inner);
+        int[] Wrap(string text,int width){
+            int[] glyphs=StringInfo.ParseCombiningCharacters(text);
+            var starts=new List<int>{0};
+            int row=0,whitespace=-1;
+            for(int i=0;i<glyphs.Length;i++){
+                int end=i+1<glyphs.Length?glyphs[i+1]:text.Length;
+                int at=glyphs[i];
+                if(char.IsWhiteSpace(text[at]))whitespace=i;
+                if(i==row||LineWidth(text.Substring(glyphs[row],end-glyphs[row]).TrimEnd())<=width)continue;
+                int next=whitespace>row?whitespace+1:i;
+                if(next>=glyphs.Length)break;
+                // Keep closing punctuation with at least the preceding glyph.
+                while(next>row+1&&"，。！？、；：）》】〉」』…".IndexOf(text[glyphs[next]])>=0)next--;
+                starts.Add(glyphs[next]);
+                row=next;whitespace=-1;i=next-1;
             }
+            return starts.ToArray();
+        }
+
+        public Size SizeFor(string shown,int maxWidth,int maxHeight,bool old=false,string full=null){
+            var tile=old?previous:active;
+            full=full??shown;
+            bool rewrap=tile.WrappedText!=full||tile.MaxWidth!=maxWidth||tile.LineStarts==null;
+            if(!rewrap&&tile.MeasuredText==shown&&tile.MaxHeight==maxHeight)return tile.Size;
+            int usable=Math.Max(10,maxWidth/Scale-2*PadX-2);
+            if(rewrap){
+                tile.LineStarts=Wrap(full,usable);
+                tile.WrappedText=full;
+            }
+            int lineHeight=(int)Math.Ceiling(font.GetHeight(measuring));
+            int maxRows=Math.Max(1,(maxHeight/Scale-2*PadY-1)/lineHeight);
+            var lines=new List<string>();
+            for(int i=0;i<tile.LineStarts.Length;i++){
+                int start=tile.LineStarts[i];
+                if(start>=shown.Length)break;
+                int end=i+1<tile.LineStarts.Length?tile.LineStarts[i+1]:shown.Length;
+                lines.Add(shown.Substring(start,Math.Min(end,shown.Length)-start).TrimEnd());
+            }
+            int totalRows=lines.Count;
+            if(totalRows>maxRows)lines.RemoveRange(0,totalRows-maxRows);
+            string visible=string.Join("\n",lines);
+            int inner=totalRows>1?usable:Math.Min(usable,Math.Max(10,(int)Math.Ceiling(LineWidth(visible))));
             tile.MeasuredText=shown;tile.VisibleText=visible;tile.MaxWidth=maxWidth;tile.MaxHeight=maxHeight;
-            tile.Size=new Size((inner+2*PadX)*Scale,(height+2*PadY+1)*Scale);
+            tile.Size=new Size((inner+2+2*PadX)*Scale,(Math.Max(1,lines.Count)*lineHeight+2*PadY+1)*Scale);
             return tile.Size;
         }
 

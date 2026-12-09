@@ -26,6 +26,26 @@ namespace DeskTrio {
         public bool UsingTunnelExit {get;private set;}
         public bool HoleOnLeft {get{return UsingTunnelExit?!holeOnLeft:holeOnLeft;}}
         public V NestFraction;
+        public double Hunger=42;
+        V? foodCacheFraction;
+        public V FoodCacheSpot(Size world){
+            if(Kind==PetKind.Crow&&NestReady){
+                V nest=Nest(world);
+                return Keep(nest+new V(nest.X<world.Width/2?35:-35,7),world);
+            }
+            if(Kind==PetKind.Rat&&HasHole){
+                V opening=Hole(world,false);
+                return opening+new V(opening.X<world.Width/2?6:-6,5);
+            }
+            if(Kind==PetKind.Cat&&BedChosen)
+                return Keep(HabitatProp+new V(HabitatProp.X<world.Width/2?22:-22,6),world);
+            if(Kind==PetKind.Dog&&HasBurial)
+                return Keep(BuriedAt+new V(BuriedAt.X<world.Width/2?22:-22,7),world);
+            if(!foodCacheFraction.HasValue)
+                foodCacheFraction=new V(Pos.X<world.Width/2?.18:.82,Pos.Y<world.Height/2?.20:.80);
+            V site=foodCacheFraction.Value;
+            return Keep(new V(site.X*world.Width,site.Y*world.Height),world);
+        }
         public void ChooseNestSite(){
             // Locations are proportional so a remembered nest follows the desktop on resize.
             NestFraction=new V(.12+.76*rng.NextDouble(),.16+.68*rng.NextDouble());
@@ -69,7 +89,12 @@ namespace DeskTrio {
         public double BurrowScale {
             get{
                 if(Act==HabitatAct.RestInside)return 0;
-                if(Act==HabitatAct.EnterHole)return 1-Ease(Time/DiveTime);
+                if(Act==HabitatAct.EnterHole){
+                    double approach=Time/DiveTime;
+                    if(approach<.38)return 1-.42*Ease(approach/.38);
+                    if(approach<.57)return .58;
+                    return .58*(1-Ease((approach-.57)/.43));
+                }
                 if(Act==HabitatAct.LeaveHole)return Ease(Time/DiveTime);
                 return 1;
             }
@@ -78,6 +103,23 @@ namespace DeskTrio {
             double yaw=Math.Atan2((item.Y-Pos.Y)/K+18,item.X-Pos.X);
             double reach=Kind==PetKind.Dog?28:25;
             return item-new V(reach*Math.Cos(yaw),K*(reach*Math.Sin(yaw)-19));
+        }
+        public V FoodStance(V food,Size world,V? oppositeOf=null){
+            double reach=Kind==PetKind.Crow?37:Kind==PetKind.Cat?25:Kind==PetKind.Dog?28:32;
+            double height=Kind==PetKind.Crow?23:Kind==PetKind.Cat?18.5:Kind==PetKind.Dog?20:13.2;
+            V preferred=food-Pos+new V(0,height*K);
+            double yaw=Math.Atan2(preferred.Y/K,preferred.X);
+            V best=Pos;
+            double bestCost=double.MaxValue;
+            for(int i=0;i<8;i++){
+                double direction=yaw+i*Math.PI/4;
+                V ideal=food-new V(reach*Math.Cos(direction),K*(reach*Math.Sin(direction)-height));
+                V stand=Keep(ideal,world);
+                double cost=(ideal-stand).Length*5+(stand-Pos).Length;
+                if(oppositeOf.HasValue)cost+=4*Math.Max(0,40-(stand-oppositeOf.Value).Length);
+                if(cost<bestCost){best=stand;bestCost=cost;}
+            }
+            return best;
         }
         void HabitatLeg(HabitatAct act,V goal){
             StartLeg(Job.Habitat,goal);Act=act;
@@ -139,7 +181,7 @@ namespace DeskTrio {
             else if(Act==HabitatAct.Bury){
                 if(Time>FinishBury){HasBurial=true;BuriedAt=HabitatProp;Stop();}
             }else if(Act==HabitatAct.Unbury){
-
+                
                 if(Time>2.05){HasBurial=false;HabitatLeg(HabitatAct.Chew,Keep(Pos+new V(40,20),world));}
             }else if(Act==HabitatAct.Chew){
                 if(Time>3.2)Stop();

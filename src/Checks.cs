@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Drawing.Imaging;
 using System.Collections.Generic;
 namespace DeskTrio {
@@ -157,10 +158,29 @@ namespace DeskTrio {
             playback.Tick(continuation,both);
             Need(playback.Growing&&playback.Previous==null&&playback.Current==monologue&&
                 playback.ShownText(continuation).StartsWith(opening.Text+" "),"Adjacent packets grow a single Crow turn");
-            double cut=continuation+2.7;
-            playback.Tick(cut,both);
+            playback.HoldSeconds=9;
+            playback.Tick(continuation+2.7,both);
+            Need(playback.Current==monologue&&!playback.Popped,"Rat must wait until the Crow's last glyph appears");
+            finished=TypePacket(playback,continuation+2.71,both);
+            playback.Tick(finished+8.99,both);
+            Need(playback.Current==monologue&&!playback.Popped&&playback.ShownText(finished+8.99)==playback.FullText,
+                "The entire Crow rant stays visible for the configured reading time before a pop");
+            playback.Tick(finished+9,both);
             Need(playback.Current==rat&&playback.Popped&&playback.Previous==null&&playback.InterruptedSpeaker==PetKind.Crow,
-                "Rat can still pop the Crow's extended rant");
+                "Rat still pops the Crow's extended rant after its reading time");
+            playback.HoldSeconds=ChatPlayback.DefaultHoldSeconds;
+            var reply=new ChatLine(PetKind.Rat,rat.Text);
+            playback.Play(new[]{opening,monologue,reply},0);
+            continuation=TypePacket(playback,.01,both)+.17;
+            playback.Tick(continuation,both);
+            playback.Tick(continuation+2.7,both);
+            Need(playback.Current==monologue&&!playback.Popped,"An ordinary Rat reply must not pop a long Crow turn");
+            finished=TypePacket(playback,continuation+2.71,both);
+            playback.Tick(finished+.63,both);
+            Need(playback.Current==reply&&!playback.Popped&&playback.PreviousText==opening.Text+" "+monologue.Text,
+                "The full Crow turn stays readable during an ordinary reply");
+            playback.Tick(finished+5.99,both);
+            Need(playback.Previous==monologue,"A long Crow turn keeps its full reading time");
             playback.Play(new[]{opening,rat},0);
             finished=TypePacket(playback,.01,both);
             playback.Tick(finished+.4,both);
@@ -209,6 +229,21 @@ namespace DeskTrio {
                 int count=GeminiChat.ReadStream(source,cast,delivered.Add,System.Threading.CancellationToken.None);
                 Need(count==2&&delivered[0].Speaker==PetKind.Crow&&delivered[1].Interrupt,"Gemini stream assembles only visible dialogue");
             }
+            foreach(string opening in new[]{
+                "I noticed the mug falling and I have several long explanations. Here comes another one.",
+                "杯子已经掉下去好一会儿了，但是我还要把后面没说完的话全部讲完。第二句不应该出来。"}){
+                var remarks=new List<ChatLine>();
+                string overlong=json.Serialize(new {speaker="rat",text=opening,interrupt=false});
+                string repeated=json.Serialize(new {speaker="rat",text="I have even more to say.",interrupt=false});
+                string frame="data: "+json.Serialize(new {event_type="step.delta",delta=new {type="text",text="["+overlong+","+first+","+repeated+"]"}})+"\n\n";
+                using(var source=new StringReader(frame+end))
+                    GeminiChat.ReadStream(source,cast,remarks.Add,System.Threading.CancellationToken.None);
+                Need(remarks.Count==2&&remarks[0].Speaker==PetKind.Rat&&remarks[1].Speaker==PetKind.Crow,
+                    "Rat opens with one packet and has no second turn");
+                string shortText=remarks[0].Text;
+                Need(opening[0]=='杯'?shortText.Length<=16:shortText.Split(' ').Length<=8,
+                    "An overlong model opening must be bounded before playback");
+            }
             bool incomplete=false;
             delivered.Clear();
             try{
@@ -248,7 +283,7 @@ namespace DeskTrio {
                     &&((string)((Dictionary<string,object>)content[0])["text"]).Contains("Frame 1 of 2")
                     &&((string)((Dictionary<string,object>)content[2])["text"]).Contains("Frame 2 of 2"),"Payload contains ordered in-memory frames");
                 string voice=(string)payload["system_instruction"];
-                Need(voice.Contains("乌鸦话密")&&voice.Contains("老鼠多数时候")&&!voice.Contains("猫像刚睡醒"),
+                Need(voice.Contains("乌鸦话密")&&voice.Contains("老鼠整场只开口一次")&&!voice.Contains("猫像刚睡醒"),
                     "The prompt gives each present pet its own voice guide");
                 var other=json.Deserialize<Dictionary<string,object>>(GeminiChat.BuildPayload(new[]{jpeg},
                     "test",new[]{PetKind.Cat,PetKind.Dog},true,false,System.Threading.CancellationToken.None));
@@ -278,6 +313,11 @@ namespace DeskTrio {
                 var wrapped=pixel.SizeFor(new string('椅',22),360,180);
                 Need(longer.Width>firstLine.Width&&longer.Height==firstLine.Height&&wrapped.Height>longer.Height,
                     "Bubble grows across the visible line first and taller only after the text wraps");
+                const string phrase="Small parts move before the longer word arrives at the bottom of the bubble.";
+                Size initial=pixel.SizeFor("Small parts",230,240,false,phrase);
+                Size next=pixel.SizeFor("Small parts move before the longer",230,240,false,phrase);
+                Size earlier=pixel.SizeFor("Small parts move before the longer",230,240,true,phrase);
+                Need(initial.Height<next.Height&&earlier==next,"A second bubble cannot reflow already typed words");
                 var a=pixel.SizeFor("左前腿拉长了一点。",360,180);
                 Need(a.Width>80&&a.Width<=360&&a.Width%2==0,"Pixel text has stable scaled bounds");
                 var box=new Rectangle(new Point(12,8),a);
@@ -322,7 +362,233 @@ namespace DeskTrio {
             Need(System.Text.Encoding.UTF8.GetString(sealedKey).IndexOf(testKey,StringComparison.Ordinal)<0,"Gemini key is not stored as plain text");
         }
 
+        static void CheckBiteSprint(){
+            Size area=new Size(1000,600);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var pet=new Pet(kind,new V(330,220),kind==PetKind.Dog?9:1);
+                pet.Head=pet.Body=0;pet.AfterCursorBite();
+                for(int i=0;i<89;i++)
+                    pet.Update(.01,area,new V(222+Math.Max(0,i-60)*2,210),false,false);
+                double middle=0,late=0;
+                for(int i=0;i<300;i++){
+                    V before=pet.Pos;
+                    pet.Update(.01,area,new V(278,210),false,false);
+                    double step=(pet.Pos-before).Length;
+                    if(i>=50&&i<150)middle+=step;
+                    if(i>=225)late+=step;
+                    Need((pet.Pos-Pet.Keep(pet.Pos,area)).Length<.001,"Bite sprint crossed the desk edge");
+                }
+                Need(middle>200&&late/.75<middle*.5,"Missing sustained burst or recovery for "+kind);
+            }
+        }
+        static void CheckAfterPrank(){
+            Size area=new Size(540,320);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                V start=new V(210,153);
+                var pet=new Pet(kind,start,733);
+                pet.AfterPrank();
+                for(int i=0;i<60;i++)pet.Update(.01,area,start+new V(-108,-10),false,false);
+                for(int i=0;i<28;i++)pet.Update(.01,area,start+new V(-108+i*2,-10),false,false);
+                bool greeting=pet.Greeting;
+                Need(pet.Job==Job.AfterPrank&&pet.Phase!=Phase.AtTarget&&(greeting||(pet.Target-start).Length>30),"Missing response "+kind);
+                for(int i=0;i<800;i++){
+                    pet.Update(.01,area,start+new V(-52,-10),false,false);
+                    Need((pet.Pos-Pet.Keep(pet.Pos,area)).Length<.001,"Fled outside desk");
+                    if(pet.Job!=Job.AfterPrank)break;
+                }
+                Need(pet.Job==Job.Wander&&(greeting||(pet.Pos-start).Length>50),"Did not settle "+kind);
+                foreach(int mode in new[]{0,1,2}){
+                    pet=new Pet(kind,start,933);pet.AfterPrank();
+                    for(int i=0;i<470&&pet.Job==Job.AfterPrank;i++){
+                        V cursor=mode==0?start-new V(20,10):mode==1?start+new V(-230+i*24,-10):start+new V(-108+Math.Min(i,45)*2,-10);
+                        pet.Update(.01,area,cursor,false,false,mode!=2);
+                        Need((pet.Pos-start).Length<.001,"Evaded a still, passing, or unavailable cursor");
+                    }
+                    Need(pet.Job==Job.Wander,"Never relaxed without pursuit");
+                }
+                pet=new Pet(kind,new V(488,158),33);pet.AfterPrank();
+                for(int i=0;i<55;i++)pet.Update(.01,area,new V(385,148),false,false);
+                for(int i=0;i<29;i++)pet.Update(.01,area,new V(385+i*2,148),false,false);
+                Need(pet.Greeting||Math.Abs(pet.Target.Y-158)>30,"Did not escape along a blocked edge "+kind);
+                pet.Stop();Need(pet.Job==Job.Wander&&pet.PickupAngle==0,"Catch left flight active");
+            }
+            foreach(bool stolen in new[]{false,true}){
+                var pet=new Pet(PetKind.Crow,new V(185,140),755);
+                pet.PickUpPaper(new V(215,156),area,false,stolen);
+                for(int i=0;i<2400&&pet.NotesDelivered==0;i++)pet.Update(.01,area,new V(50,50),false,false);
+                Need(pet.NotesDelivered==1&&(pet.Job==Job.AfterPrank)==stolen,"Wrong reaction to moving a paper");
+            }
+        }
+        static void CheckEscapeTracks(){
+            var area=new Size(620,340);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var pet=new Pet(kind,new V(151,175),101);
+                pet.Begin(Job.Mud,area,pet.Pos);
+                for(int i=0;i<2200&&(pet.Job!=Job.Mud||pet.Pos.X<49);i++)
+                    pet.Update(.01,area,new V(),false,false);
+                Need(pet.Job==Job.Mud&&pet.Marks.Count>0,"Wet feet never entered the desk");
+                int left=0;foreach(Foot foot in pet.Feet)left+=foot.Coating;
+                var clean=new Pet(kind,pet.Pos,101);
+                V start=pet.Pos;
+                pet.AfterPrank();clean.AfterPrank();
+                int stamps=0;bool redirected=false;
+                V cut=new V(),goal=new V();
+                for(int i=0;i<410;i++){
+                    V cursor=start+new V(-96+Math.Min(35,Math.Max(0,i-35))*1.65,-9);
+                    if(i==103){cut=pet.Pos+new V(67,-34);goal=pet.Target;}
+                    if(i>=103)cursor=cut+new V(-1.4,.66)*Math.Min(35,i-103);
+                    Phase beforePhase=pet.Phase;int before=pet.Marks.Count;
+                    pet.Update(.01,area,cursor,false,false);clean.Update(.01,area,cursor,false,false);
+                    if(i>103&&beforePhase==Phase.Move&&pet.Phase==Phase.Move&&(pet.Target-goal).Length>38)redirected=true;
+                    for(int n=before;n<pet.Marks.Count;n++){
+                        var mark=pet.Marks[n];stamps++;
+                        Need(pet.Feet.Exists(f=>f.Age<0&&(f.Pos-mark.Pos).Length<.01),"Floating print");
+                    }
+                }
+                Need(redirected,"Did not turn away from an interception "+kind);
+                Need(clean.Marks.Count==0&&stamps>0&&stamps<=left,"Dirt appeared without contact or outlasted its supply");
+            }
+        }
+        static void CheckGreetings(){
+            Size area=new Size(540,320);int welcomed=0,startled=0;
+            for(int seed=0;seed<42;seed++){
+                V start=new V(275,164);var dog=new Pet(PetKind.Dog,start,seed);dog.AfterPrank();
+                V cursor=start+new V(-106,-8);
+                for(int i=0;i<55;i++)dog.Update(.01,area,cursor,false,false);
+                for(int i=0;i<28;i++){cursor.X+=2;dog.Update(.01,area,cursor,false,false);}
+                if(!dog.Greeting){
+                    Need(dog.Job==Job.AfterPrank&&dog.Target.X>start.X,"Startled dog did not withdraw");
+                    startled++;continue;
+                }
+                welcomed++;int sides=0;
+                for(int i=0;i<800&&dog.Greeting;i++){
+                    dog.Update(.01,area,cursor,false,false);
+                    V radial=dog.Pos-cursor;
+                    if(radial.Length>15)sides|=1<<((radial.X>=0?1:0)+(radial.Y>=0?2:0));
+                    Need(!dog.Gripping&&dog.Job!=Job.Tug,"Greeting moved the pointer");
+                }
+                Need(sides==15&&!dog.Greeting&&dog.Job==Job.Wander,"Dog failed to circle and settle "+seed);
+            }
+            Need(welcomed>30&&startled>0,"Missing alternate greeting");
+            foreach(bool withdraw in new[]{true,false}){
+                var cat=new Pet(PetKind.Cat,new V(171,143),101);
+                cat.Head=cat.Body=.1;cat.AfterPrank();bool watched=false,dodged=false;
+                V planted=new V(),intercept=new V();int crossing=-1;
+                for(int i=0;i<320;i++){
+                    V mouse=new V(75+Math.Min(40,Math.Max(0,i-36))*1.4,130);
+                    // Put the cursor ahead of the running cat, whatever its current sprint speed.
+                    if(crossing<0&&cat.Phase==Phase.Move&&cat.Pos.X>244){
+                        crossing=i;intercept=cat.Pos+new V(96,-10);
+                    }
+                    if(crossing>=0)mouse=intercept-new V(Math.Min(i-crossing,42)*2.2,0);
+                    if(watched&&withdraw)mouse=new V(490,80);
+                    cat.Update(.01,area,mouse,false,false);
+                    if(!watched&&crossing>=0&&cat.Job==Job.AfterPrank&&cat.Phase==Phase.AtTarget){watched=true;planted=cat.Pos;}
+                    if(watched&&!withdraw&&(cat.Pos-planted).Length>22)dodged=true;
+                    if(watched&&withdraw&&cat.Job==Job.Wander)break;
+                }
+                Need(watched&&(withdraw?cat.Job==Job.Wander&&(cat.Pos-planted).Length<1:dodged),"Cat did not read the interception");
+            }
+            var rat=new Pet(PetKind.Rat,new V(170,143),101);rat.AfterPrank();
+            for(int i=0;i<320;i++){
+                V pointer=new V(75+Math.Min(42,Math.Max(0,i-35))*1.6,130);
+                rat.Update(.01,new Size(420,250),pointer,false,false);
+            }
+            Need(rat.Pos.Y>214||rat.Pos.Y<56||rat.Pos.X<56||rat.Pos.X>363,"Rat did not reach cover along the desk edge");
+        }
+        static void CheckCarrySilhouette(){
+            using(var painter=new Painter())using(var upright=new Bitmap(150,150))using(var carried=new Bitmap(150,150))
+            using(var a=Graphics.FromImage(upright))using(var b=Graphics.FromImage(carried)){
+                foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                    var p=new Pet(kind,new V(76,98),21);p.Head=p.Body=0;
+                    a.Clear(Color.SlateGray);b.Clear(Color.SlateGray);
+                    painter.DrawLifted(a,p,0,.3,0);painter.DrawLifted(b,p,1,.3,0);
+                    int lift=kind==PetKind.Dog?15:kind==PetKind.Cat?24:kind==PetKind.Crow?21:19;
+                    int pixels=0;
+                    // The entire top half of the torso must survive a straight lift pixel for pixel.
+                    for(int y=45;y<84;y++)for(int x=25;x<127;x++){
+                        int src=upright.GetPixel(x,y).ToArgb();
+                        if(src!=Color.SlateGray.ToArgb())pixels++;
+                        Need(src==carried.GetPixel(x,y-lift).ToArgb(),"Straight pickup stretched "+kind);
+                    }
+                    Need(pixels>25,"Empty held silhouette: "+kind);
+                }
+            }
+        }
+        static void CheckDizzy(){
+            using(var painter=new Painter())using(var plain=new Bitmap(132,132))using(var spiral=new Bitmap(132,132))
+            using(var a=Graphics.FromImage(plain))using(var b=Graphics.FromImage(spiral)){
+                foreach(PetKind kind in Enum.GetValues(typeof(PetKind)))foreach(double yaw in new[]{0.0,Math.PI*.5,Math.PI,-Math.PI*.5}){
+                    var p=new Pet(kind,new V(66,75),21);p.Head=p.Body=yaw;
+                    a.Clear(Color.SlateGray);b.Clear(Color.SlateGray);painter.Draw(a,p);
+                    p.Shaken=true;painter.Draw(b,p);int count=0;
+                    for(int y=0;y<132;y++)for(int x=0;x<132;x++){
+                        Color pixel=spiral.GetPixel(x,y);
+                        if(pixel.ToArgb()==plain.GetPixel(x,y).ToArgb())continue;
+                        count++;
+                        if(kind==PetKind.Rat)Need(pixel.ToArgb()==Color.Black.ToArgb(),"Rat spiral added a backing");
+                        if(kind==PetKind.Cat||kind==PetKind.Crow){
+                            bool native=pixel==Color.FromArgb(182,189,195)||pixel==Color.FromArgb(53,60,70)||pixel==Color.FromArgb(32,38,46);
+                            bool stroke=pixel.ToArgb()==Color.Black.ToArgb()||kind==PetKind.Crow&&pixel==Color.FromArgb(135,146,155);
+                            Need(stroke||native,"Unexpected dizzy eye fill for "+kind);
+                        }
+                    }
+                    Need(yaw==-Math.PI*.5?count==0:count>0,"Draw spirals only for visible eyes: "+kind);
+                    p.Shaken=false;b.Clear(Color.SlateGray);painter.Draw(b,p);
+                    for(int y=0;y<132;y++)for(int x=0;x<132;x++)
+                        Need(spiral.GetPixel(x,y)==plain.GetPixel(x,y),"Restored pose lost its ordinary eye");
+                }
+            }
+            var gesture=new CarryShake();
+            var start=new V(120,110);
+            foreach(V travel in new[]{new V(34,0),new V(0,34),new V(25,25)}){
+                gesture.Begin(start,0);
+                for(int i=1;i<=9;i++)gesture.Sample(start+travel*i,i*.07);
+                Need(!gesture.Triggered,"Straight drag caused dizziness");
+                gesture.Begin(start,0);
+                for(int i=1;i<=8;i++)gesture.Sample(start+travel*(i%2),i*.55);
+                Need(!gesture.Triggered,"Slow placing caused dizziness");
+                gesture.Begin(start,0);
+                for(int i=1;i<=4;i++)gesture.Sample(start+travel*(i%2),i*.09);
+                Need(gesture.Triggered,"Repeated shake was missed");
+            }
+            gesture.Begin(start,0);
+            for(int i=1;i<30;i++)gesture.Sample(start+new V(i%2*2,0),.01*i);
+            Need(!gesture.Triggered,"Jitter caused dizziness");
+            Size world=new Size(500,300);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var p=new Pet(kind,start,71);p.BeginDizzy();
+                for(int i=0;i<98;i++)p.Update(.01,world,start,false,false);
+                Need(p.Steps>0&&(p.Pos-start).Length>12,"No stumbling steps");
+                V down=p.Pos;
+                for(int i=1;i<=426;i++){
+                    p.Update(.01,world,start,false,false);
+                    Need((p.Pos-down).Length<1,"Dizzy pet slid across the desk");
+                    var pose=new FallPose(p);
+                    if(kind!=PetKind.Crow){
+                        var paw=p.Feet.Find(foot=>foot.Offset.X>0);
+                        double target=pose.FrontFootTarget(p,paw);
+                        Need(target<=paw.Offset.X+2,"Front paw reached beyond its short contact");
+                        if(i==62){
+                            Need(target<paw.Offset.X-1&&pose.Chest>pose.Hips+.55,"Torso did not tip past the front feet");
+                            V chest=p.Attach(8,0,14);
+                            Need(pose.Offset(p,chest.X).X*Math.Cos(p.Body)>3,"Torso failed to move in the facing direction");
+                        }
+                    }
+                    if(i==35)Need(pose.Forepaw>pose.Hindpaw+.5,"Paws failed to brace in sequence");
+                    if(i>=116&&i<=275)
+                        Need(p.Job==Job.Dizzy&&pose.Hips>.99&&pose.Chest>.99,"Pet rose too soon");
+                    if(i==350)Need(pose.Head<.01&&pose.Hips>.98&&pose.Chest<.5,"Pet stood up in one piece");
+                    if(i<424)Need(p.Job==Job.Dizzy,"Recovery ended mid-animation");
+                }
+                Need(p.Job==Job.Wander&&p.Phase==Phase.Idle&&!p.Shaken,"Pet did not recover");
+            }
+        }
         public static void Run(){
+            CheckCarrySilhouette();CheckDizzy();
+            CheckGreetings();
+            CheckEscapeTracks();
+            CheckAfterPrank();CheckBiteSprint();
             CheckChat();CheckGemini();
             CheckTugFooting();CheckTugGestures();
             CheckNewActivities();
@@ -335,6 +601,7 @@ namespace DeskTrio {
                     player.Load();Need(player.IsLoadCompleted&&wave.Length>1000,"Sound generation");
                 }
             }
+            CheckCallPoses();
             var area=new Size(760,480);var cursor=new V(420,225);var dt=.01;
             using(var paint=new Painter())using(var frame=new Bitmap(760,480))using(var g=Graphics.FromImage(frame)){
                 foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
@@ -366,6 +633,33 @@ namespace DeskTrio {
                 }
             }
         }
+        static void CheckCallPoses(){
+            using(var paint=new Painter())foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var pet=new Pet(kind,new V(85,66),71);
+                foreach(double yaw in new[]{0.0,Math.PI/2,Math.PI,-Math.PI/2}){
+                    pet.Body=pet.Head=yaw;
+                    using(var quiet=new Bitmap(170,130))using(var call=new Bitmap(170,130)){
+                        pet.CallStarted=0;pet.UpdateCall(3);
+                        using(var g=Graphics.FromImage(quiet))paint.Draw(g,pet);
+                        pet.UpdateCall(.045);
+                        Need(pet.CallStrength>.4,"No call envelope for "+kind);
+                        using(var g=Graphics.FromImage(call))paint.Draw(g,pet);
+                        V dir=new V(Math.Cos(yaw),Pet.K*Math.Sin(yaw)).Unit;bool heard=false,mouth=false;
+                        for(int y=0;y<130;y++)for(int x=0;x<170;x++){
+                            if(quiet.GetPixel(x,y)==call.GetPixel(x,y))continue;
+                            V offset=new V(x,y)-pet.Tip;
+                            double ahead=dir.X*offset.X+dir.Y*offset.Y;
+                            if(ahead>6)heard=true;
+                            if(ahead<3&&offset.Length<17)mouth=true;
+                        }
+                        Need(heard,"Missing outward call strokes: "+kind);
+                        if(Math.Sin(yaw)>-.48)Need(mouth,"Jaw did not change: "+kind);
+                        pet.UpdateCall(.49);
+                        Need(pet.CallStrength==0,"Call pose outlasted the sound: "+kind);
+                    }
+                }
+            }
+        }
         static void CheckFastFeet(){
             var bounds=new Size(520,360);
             foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
@@ -390,11 +684,32 @@ namespace DeskTrio {
             string folder=NewTestFolder();
             try{
                 var rng=new Random(41);var recent=new HashSet<string>();
-                Need(DesktopFind.PickIcon(folder,rng,recent)==null,"Empty folder invented an item");
-                string png=Path.Combine(folder,"painting.png");
-                using(var b=new Bitmap(12,8)){using(var g=Graphics.FromImage(b))g.Clear(Color.DarkOrange);b.Save(png,System.Drawing.Imaging.ImageFormat.Png);}
-                using(var picked=DesktopFind.PickIcon(folder,rng,recent))Need(picked!=null&&picked.Image.GetPixel(8,8).ToArgb()==Color.DarkOrange.ToArgb(),"Photo in a folder was not collected as a small image");
-                File.Delete(png);
+                string folderKey;
+                using(var folderIcon=NestIcon.Read(folder))
+                using(var picked=DesktopFind.PickIcon(folder,rng,recent)){
+                    Need(folderIcon!=null&&picked!=null&&picked.Key==folderIcon.Key,"The folder itself is collectible");
+                    folderKey=folderIcon.Key;
+                }
+                string photo=Path.Combine(folder,"painting.jpg");
+                using(var b=new Bitmap(2100,1600)){
+                    using(var g=Graphics.FromImage(b))g.Clear(Color.DarkOrange);
+                    b.Save(photo,System.Drawing.Imaging.ImageFormat.Jpeg);
+                }
+                bool foundFolder=false,foundPhoto=false;
+                for(int seed=0;seed<16;seed++)
+                    using(var picked=DesktopFind.PickIcon(folder,new Random(seed),recent)){
+                        Need(picked!=null,"Folder with a photo must provide a find");
+                        foundFolder|=picked.Key==folderKey;
+                        if(picked.Key!=folderKey){
+                            Color pixel=picked.Image.GetPixel(8,8);
+                            Need(picked.Image.Size==new Size(16,16)&&pixel.R>245&&pixel.G>125&&pixel.B<15,
+                                "A normal-sized JPG is collected as a tiny photo");
+                            foundPhoto=true;
+                        }
+                    }
+                Need(foundFolder&&foundPhoto,"A populated folder can provide its own icon or a photo");
+                File.Delete(photo);
+                recent.Add(folderKey);
                 string app=Path.Combine(folder,"test pet.exe"),note=Path.Combine(folder,"记录.txt");
                 File.Copy(typeof(Checks).Assembly.Location,app);File.WriteAllText(note,"sample");
                 using(var appIcon=NestIcon.Read(app))using(var noteIcon=NestIcon.Read(note)){
@@ -405,13 +720,13 @@ namespace DeskTrio {
                         File.Delete(app);Need(pick.Image.Width>0,"Snapshot depended on source file");
                     }
                     using(var second=DesktopFind.PickIcon(folder,rng,recent))
-                        Need(second!=null&&second.Key==noteIcon.Key,"Folder change or repeat fallback failed");
+                        Need(second!=null&&(second.Key==noteIcon.Key||second.Key==folderKey),"Removed file lingered in folder sampling");
                 }
                 File.Delete(note);
                 string red=Path.Combine(folder,"first.ico"),blue=Path.Combine(folder,"second.ico");
                 using(var output=File.Create(red))SystemIcons.Error.Save(output);
                 using(var output=File.Create(blue))SystemIcons.Information.Save(output);
-                recent.Clear();
+                recent.Clear();recent.Add(folderKey);
                 using(var first=DesktopFind.PickIcon(folder,rng,recent)){
                     Need(first!=null,"Custom ICO art not decoded");recent.Add(first.Key);
                     using(var other=DesktopFind.PickIcon(folder,rng,recent))
@@ -434,7 +749,9 @@ namespace DeskTrio {
                     crow.ForageAt(new V(80,60),icon,area);
                     bool rested=false;
                     for(int tick=0;tick<4000&&crow.Phase!=Phase.Idle;tick++){crow.Update(.01,area,crow.Pos,false,false);rested|=crow.Act==HabitatAct.NestRest&&crow.Phase==Phase.AtTarget;}
-                    Need(rested==(i>=2),"Crow must rest exactly when its nest has at least three finds");
+                    Need(rested==crow.NestReady,"Crow can only settle on a base that supports it");
+                    Need(i!=0||!rested,"One small icon cannot support the crow");
+                    Need(i!=2||rested,"Three overlapping icons can form a resting base");
                     memory.SaveIfChanged(crow);
                 }
                 string save=Path.Combine(dir,"crow-nest.bin");byte[] saved=File.ReadAllBytes(save);
@@ -582,21 +899,30 @@ namespace DeskTrio {
             }
         }
         static void CheckNestLayout(){
-            for(int i=1;i<Pet.NestCapacity;i++){
-                V gap=Pet.NestSlot(i)-Pet.NestSlot(i-1);
-                Need(Math.Abs(gap.X)<=10&&Math.Abs(gap.Y)<=8,"Nest skips a neighboring slot");
-            }
-            var center=new V(40,30);
+            var crow=new Pet(PetKind.Crow,new V(60,35),11);
+            var center=new V(60,35);
             using(var painter=new Painter())
-            using(var image=new Bitmap(80,60))
-            using(var g=Graphics.FromImage(image)){
-                var finds=new List<NestIcon>{null,null};
-                painter.DrawNest(g,center,finds);
-                Need(image.GetPixel(40,30).A==0,"Two finds look like a completed roost");
-                finds.Add(null);
-                painter.DrawNest(g,center,finds);
-                Need(image.GetPixel(40,30).A==255&&image.GetPixel(40,41).A==255,
-                    "Three finds did not create a bed with a front rim");
+            using(var first=new Bitmap(120,70))
+            using(var second=new Bitmap(120,70))
+            using(var third=new Bitmap(120,70)){
+                crow.Finds.Add(null);
+                Need(!crow.NestReady,"One loose stick must not support the crow");
+                using(var g=Graphics.FromImage(first))painter.DrawNest(g,center,crow.Finds);
+                crow.Finds.Add(null);
+                Need(crow.NestReady,"Two crossing branches can support an unfinished nest");
+                using(var g=Graphics.FromImage(second))painter.DrawNest(g,center,crow.Finds);
+                crow.Finds.Add(NestIcon.Pebble(9));
+                using(var g=Graphics.FromImage(third))painter.DrawNest(g,center,crow.Finds);
+                int changed=0,far=0;
+                for(int y=0;y<third.Height;y++)for(int x=0;x<third.Width;x++){
+                    if(third.GetPixel(x,y)==second.GetPixel(x,y))continue;
+                    changed++;
+                    if((new V(x,y)-center-Pet.NestSlot(2)).Length>9)far++;
+                }
+                Need(changed>3&&far==0,"The third trip adds only its placed material, not a pre-drawn nest");
+                Need(first.GetPixel(60,49).A==0&&second.GetPixel(60,49).A==0&&third.GetPixel(60,49).A==0,
+                    "The unfinished nest has no automatic rim");
+                crow.ClearNest();
             }
         }
         static void CheckWinter(){
@@ -620,6 +946,330 @@ namespace DeskTrio {
                 new Pet(PetKind.Rat,new V(148,117),11),new Pet(PetKind.Cat,new V(195,111),22),
                 new Pet(PetKind.Crow,new V(172,156),33)};
         }
+        static void CheckFoodStorage(){
+            var area=new Size(580,350);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var owner=new Pet(kind,new V(280,160),6){Hunger=20};
+                var bystander=new Pet(PetKind.Dog,new V(284,157),7);
+                var pets=new List<Pet>{owner};
+                if(kind==PetKind.Cat)pets.Add(bystander);
+                var yard=new Playground(19);
+                ItemKind food=kind==PetKind.Cat?ItemKind.Fish:kind==PetKind.Crow?ItemKind.Crumbs:ItemKind.Cheese;
+                var snack=yard.Add(food,new V(293,165),area);
+                bool carried=false;
+                for(int i=0;i<2000&&snack.StoredFor==null;i++){
+                    yard.Tick(.01,pets,p=>true,area,null);
+                    owner.Update(.01,area,owner.Pos,false,false);
+                    carried|=snack.InMouth;
+                }
+                Need(carried&&snack.StoredFor==owner&&snack.Uses==0,"Food was not carried and cached: "+kind);
+                Need((snack.Pos-owner.FoodCacheSpot(area)).Length<.1,"Stored food missed the home spot");
+                for(int i=0;i<1000;i++){
+                    owner.Stop();
+                    yard.Tick(.01,pets,p=>true,area,null);
+                }
+                Need(snack.Visitor==null&&snack.Uses==0,"A full pet raided its own stash");
+                owner.Hunger=78;
+                for(int i=0;i<1600&&yard.Items.Contains(snack);i++){
+                    yard.Tick(.01,pets,p=>true,area,null);
+                    owner.Update(.01,area,owner.Pos,false,false);
+                }
+                Need(!yard.Items.Contains(snack)&&snack.Uses==3&&owner.Hunger<55,"Pet did not return to eat: "+kind);
+            }
+        }
+        static void CheckFoodLifecycle(){
+            var area=new Size(580,350);
+            var crow=new Pet(PetKind.Crow,new V(270,170),35){Hunger=21};
+            var pets=new List<Pet>{crow};
+            var yard=new Playground(22);
+            crow.PlaceNest(new V(490,200),area);
+            crow.Finds.AddRange(new NestIcon[3]);
+            var food=yard.Add(ItemKind.Seeds,new V(285,165),area);
+            for(int i=0;i<1500&&!food.InMouth;i++){
+                yard.Tick(.01,pets,p=>true,area,null);
+                crow.Update(.01,area,crow.Pos,false,false);
+            }
+            Need(food.InMouth&&!food.CanMove,"Picked-up food stayed draggable");
+            var lastFood=food.Pos;
+            yard.Tick(.01,pets,p=>false,area,null,p=>true);
+            Need(food.InMouth&&food.Visitor==crow,"Brief unavailability dropped a carried snack");
+            yard.Cancel(crow);
+            Need(!food.InMouth&&food.CanMove&&food.Visitor==null&&food.StoredFor==null&&
+                (food.Pos-lastFood).Length<.1&&food.Uses==0,"An interrupted trip lost or duplicated the snack");
+            crow.Hunger=24;
+            for(int i=0;i<2300&&food.StoredFor==null;i++){
+                yard.Tick(.01,pets,p=>true,area,null);
+                crow.Update(.01,area,crow.Pos,false,false);
+            }
+            Need(food.StoredFor==crow,"A dropped snack could not be cached on a later trip");
+            crow.PlaceNest(new V(100,100),area);
+            yard.MoveCache(crow,area);
+            Need((food.Pos-crow.FoodCacheSpot(area)).Length<.1&&!food.CanMove,"Cache stayed at the moved nest's old position");
+            for(int i=0;i<28;i++)yard.Add(ItemKind.Ball,new V(295,210),area);
+            Need(yard.Items.Count==20&&yard.CachedFoods(crow).FirstOrDefault()==food,"Shelf limit evicted a resident's stored food");
+            double hunger=crow.Hunger;
+            yard.Tick(20,pets,p=>false,area,null);
+            Need(Math.Abs(crow.Hunger-hunger)<.001&&food.Visitor==null,"A hidden pet grew hungry or ate off screen");
+            crow.Hunger=76;
+            var nearby=yard.Add(ItemKind.Seeds,crow.Pos,area);
+            yard.Tick(.30,pets,p=>true,area,null);
+            Need(food.Visitor==crow&&nearby.Visitor==null,"A hungry pet ignored its own cache for new food");
+
+            var memoryFolder=NewTestFolder();
+            try{
+                var memory=new ActivityMemory(memoryFolder);
+                crow.Hunger=49;food.Uses=1;
+                memory.FinishFood(crow,area,true,yard);
+                var restored=new Pet(PetKind.Crow,new V(260,120),5);
+                var restoredYard=new Playground(5);
+                var resized=new Size(820,440);
+                memory.RestoreFood(restored,resized,restoredYard);
+                var saved=restoredYard.CachedFoods(restored).FirstOrDefault();
+                Need(saved!=null&&saved.Uses==1&&saved.Kind==food.Kind&&restored.Hunger==49&&
+                    Math.Abs(saved.Pos.X/resized.Width-food.Pos.X/area.Width)<.001,
+                    "Remembered hunger, position or portions did not restore on a new display");
+                memory.FinishFood(restored,resized,false,restoredYard);
+                var emptyYard=new Playground(8);
+                memory.RestoreFood(restored,resized,emptyYard);
+                Need(emptyYard.Items.Count==0,"Disabling retention left a stash after restart");
+            }finally{
+                foreach(string file in Directory.GetFiles(memoryFolder))File.Delete(file);
+                Directory.Delete(memoryFolder);
+                crow.ClearNest();
+            }
+        }
+        static void CheckMultipleCaches(){
+            var area=new Size(640,400);
+            foreach(PetKind kind in Enum.GetValues(typeof(PetKind))){
+                var pet=new Pet(kind,new V(280,175),17);
+                var companion=new Pet(PetKind.Dog,new V(290,176),41);
+                var pets=new List<Pet>{pet};
+                if(kind==PetKind.Cat)pets.Add(companion);
+                var yard=new Playground(24);
+                int limit=kind==PetKind.Crow||kind==PetKind.Rat?3:2;
+                ItemKind type=kind==PetKind.Cat?ItemKind.Fish:kind==PetKind.Crow?ItemKind.Crumbs:ItemKind.Cheese;
+                for(int portion=0;portion<=limit;portion++){
+                    pet.Hunger=20;
+                    var food=yard.Add(type,new V(295,180),area);
+                    for(int step=0;step<2500&&food.StoredFor==null&&yard.Items.Contains(food);step++){
+                        yard.Tick(.01,pets,p=>p==pet,area,null,p=>true);
+                        pet.Update(.01,area,pet.Pos,false,false);
+                    }
+                    Need(yard.CachedFoods(pet).Count()==Math.Min(portion+1,limit),"Wrong cache capacity: "+kind);
+                    if(portion==limit)Need(!yard.Items.Contains(food)&&food.Uses==3,"Full cache did not eat new food");
+                }
+                var stash=yard.CachedFoods(pet).ToArray();
+                for(int i=0;i<stash.Length;i++)for(int j=0;j<i;j++)
+                    Need((stash[i].Pos-stash[j].Pos).Length>=8,"Two portions landed on the same slot");
+            }
+
+            var folder=NewTestFolder();
+            try{
+                var rat=new Pet(PetKind.Rat,new V(210,150),7){Hunger=37};
+                var yard=new Playground(11);
+                for(int i=0;i<3;i++)yard.RestoreFood(rat,ItemKind.Cheese,new V(105+i*15,85),i+1,area);
+                var memory=new ActivityMemory(folder);
+                memory.FinishFood(rat,area,true,yard);
+                var restored=new Playground(11);
+                memory.RestoreFood(rat,area,restored);
+                Need(restored.CachedFoods(rat).Select(food=>food.Uses).SequenceEqual(new[]{2,1,0}),
+                    "Restart lost stash portions or bite counts");
+
+                string path=Path.Combine(folder,"rat-activity.food");
+                using(var stream=File.Create(path))using(var writer=new BinaryWriter(stream)){
+                    writer.Write((byte)1);writer.Write((byte)53);writer.Write(true);
+                    writer.Write((byte)ItemKind.Seeds);writer.Write((byte)2);writer.Write(.3);writer.Write(.65);
+                }
+                var legacy=new Playground(16);
+                memory.RestoreFood(rat,area,legacy);
+                Need(rat.Hunger==53&&legacy.CachedFoods(rat).Count()==1&&
+                    legacy.CachedFoods(rat).First().Uses==1,"Legacy one-portion stash did not restore");
+                byte[] data=File.ReadAllBytes(path);
+                File.WriteAllBytes(path,data.Take(data.Length-1).ToArray());
+                var truncated=new Playground(16);
+                memory.RestoreFood(rat,area,truncated);
+                Need(!truncated.Items.Any(),"Truncated stash created an item");
+            }finally{
+                foreach(string file in Directory.GetFiles(folder))File.Delete(file);
+                Directory.Delete(folder);
+            }
+        }
+        static void CheckPlayRoutes(){
+            var area=new Size(580,360);
+            var yard=new Playground(820);
+            var pets=new List<Pet>{new Pet(PetKind.Cat,new V(155,115),24),new Pet(PetKind.Crow,new V(395,230),18)};
+            int[] last={-1,-1,-1,-1};
+            for(int i=0;i<32;i++){
+                Need(yard.TryPair(pets,p=>true,area,1,true),"Could not start a repeat encounter");
+                int gameId=(int)yard.Pair.Game;
+                Need(yard.Pair.Route!=last[gameId],"Repeated the same play route twice");
+                last[gameId]=yard.Pair.Route;
+                yard.EndPair();
+                Need(pets.TrueForAll(p=>!p.BraceWhileWalking&&!p.WatchingPlay&&p.Job==Job.Wander),"Interrupted encounter stranded a pet");
+            }
+            foreach(PairGame game in Enum.GetValues(typeof(PairGame))){
+                V previous=new V();
+                for(int route=0;route<3;route++){
+                    var a=new Pet(PetKind.Cat,new V(155,115),24);
+                    var b=new Pet(PetKind.Crow,new V(395,230),18);
+                    var play=new PairPlay(a,b,game,area,null,route);
+                    if(game==PairGame.Pass)Need(b.WatchingPlay&&(b.Target-b.Pos).Length<1,"Receiver took a position before a kick");
+                    else if(route>0)Need((a.Target-previous).Length>28,"Opening route repeated for "+game);
+                    previous=a.Target;
+                    V startB=b.Pos;
+                    double activeTravel=0;
+                    while(play.Advance(.015,area)){
+                        if(play.Stage==0)startB=b.Pos;
+                        if(play.Stage==1)activeTravel=Math.Max(activeTravel,(b.Pos-startB).Length);
+                        a.Update(.015,area,new V(),false,false);b.Update(.015,area,new V(),false,false);
+                        Need((Pet.Keep(a.Pos,area)-a.Pos).Length<.01&&(Pet.Keep(b.Pos,area)-b.Pos).Length<.01,"Play left the desk");
+                    }
+                    Need(play.Stage==4&&play.Age<24,"Timed out "+game+" route "+route);
+                    if(game==PairGame.Tussle&&route!=0)
+                        Need(activeTravel>10,"Receiver never moved in "+game+" route "+route);
+                    play.End();
+                }
+            }
+        }
+        static void CheckLiveToyOutcomes(){
+            var area=new Size(485,290);
+            int clean=0,loose=0,firstWins=0,secondWins=0;
+            for(int seed=0;seed<48;seed++)
+            foreach(PairGame game in new[]{PairGame.Pass,PairGame.Tussle}){
+                var a=new Pet((PetKind)(seed%4),new V(95,83),23);
+                var b=new Pet((PetKind)((seed+1+seed/4%3)%4),new V(353,195),42);
+                var play=new PairPlay(a,b,game,area,null,seed%3,seed);
+                double dt=seed%2==0?.01:.033;
+                V waiting=b.Pos;int kicks=0,catches=0;bool sawResult=false,dropped=false;
+                while(play.Advance(dt,area)){
+                    Need(play.Age<28,"Play failed to resolve "+seed+" "+game);
+                    if(game==PairGame.Pass){
+                        if(kicks==0)Need((waiting-b.Pos).Length<.01,"Receiver ran before the opening kick");
+                        if(play.Kicks>kicks){
+                            var shooter=kicks%2==0?a:b;
+                            Need((shooter.Attach(14,0,0)-play.ToyPos).Length<=13,"Ball kicked without contact");
+                        }
+                        if(play.Catches>catches){
+                            var receiver=catches%2==0?b:a;
+                            Need((receiver.Attach(14,0,0)-play.ToyPos).Length<=10.01,"Remote catch");
+                        }
+                        Need(play.Kicks<=play.Catches+1,"Uncaught ball produced another kick");
+                        kicks=play.Kicks;catches=play.Catches;
+                    }else if(play.Winner!=null){
+                        if(!sawResult){
+                            Need(play.GripA!=play.GripB&&(play.Winner==a)==play.GripA,"Winner did not keep the rope");
+                            sawResult=true;
+                        }
+                        dropped|=!play.GripA&&!play.GripB;
+                    }
+                    a.Update(dt,area,new V(),false,false);b.Update(dt,area,new V(),false,false);
+                }
+                if(game==PairGame.Tussle){
+                    Need(sawResult&&dropped,"Tug ended before the prize was set down");
+                    if(play.Winner==a)firstWins++;else secondWins++;
+                }else if(play.LooseBall){if(play.Misses>0)loose++;}
+                else {Need(catches==3,"Passes completed without contact");clean++;}
+                play.End();
+            }
+            Need(clean>0&&loose>0&&firstWins>0&&secondWins>0,"Missing toy outcomes");
+            bool returned=false;
+            for(int seed=0;seed<32&&!returned;seed++){
+                var pets=new List<Pet>{new Pet(PetKind.Cat,new V(95,83),23),new Pet(PetKind.Crow,new V(353,195),42)};
+                var yard=new Playground(seed);
+                for(int round=0;round<4;round++){
+                    Need(yard.TryPair(pets,p=>true,area,1,true),"Missing scheduled pass");
+                    if(yard.Pair.Game==PairGame.Pass)break;
+                    yard.EndPair();
+                }
+                var pass=yard.Pair;
+                for(int i=0;i<2400&&yard.Pair!=null;i++){
+                    yard.Tick(.01,pets,p=>true,area,null);
+                    foreach(Pet p in pets)p.Update(.01,area,new V(),false,false);
+                }
+                Need(yard.Pair==null,"Scheduled pass never ended");
+                if(pass.LooseBall){
+                    Need(yard.Items.Count==1&&yard.Items[0].Kind==ItemKind.Ball&&yard.Items[0].CanMove&&
+                        (yard.Items[0].Pos-pass.ToyPos).Length<3,"Missed ball was lost or duplicated");
+                    returned=true;
+                }
+            }
+            Need(returned,"No missed ball was returned to the desktop");
+        }
+        static void CheckGroundPickup(){
+            foreach(PetKind first in Enum.GetValues(typeof(PetKind)))
+            foreach(PetKind second in Enum.GetValues(typeof(PetKind))){
+                if(first==second)continue;
+                foreach(bool reverse in new[]{false,true})
+                for(int route=0;route<3;route++){
+                    Size area=reverse?new Size(215,160):new Size(640,400);
+                    double dt=reverse?.025:.01;
+                    var a=new Pet(first,new V(reverse?160:68,71),37);
+                    var b=new Pet(second,new V(reverse?55:310,104),41);
+                    var play=new PairPlay(a,b,PairGame.Tussle,area,null,route);
+                    V left=play.RopeA,right=play.RopeB,waiting=b.Pos;
+                    bool one=false,two=false;
+                    while(play.Advance(dt,area)){
+                        if(!one&&play.GripA)Need((left-a.PlayMouth).Length<.26,"First contact too far from rope");
+                        if(!two&&play.GripB)Need(one&&(right-b.PlayMouth).Length<.26,"Second contact too far from rope");
+                        if(!one&&!play.GripA)Need((left-play.RopeA).Length<.001&&(waiting-b.Pos).Length<.001,"First pickup moved an unheld end or the observer");
+                        if(!two&&!play.GripB)Need((right-play.RopeB).Length<.001,"Far rope end lifted before contact");
+                        one|=play.GripA;two|=play.GripB;
+                        a.Update(dt,area,new V(),false,false);b.Update(dt,area,new V(),false,false);
+                    }
+                    Need(two&&play.Stage==4,"Incomplete pickup: "+first+"/"+second+" reverse="+reverse);
+                    play.End();
+                    Need(!a.WatchingPlay&&!b.WatchingPlay&&a.PickupAngle==0&&b.PickupAngle==0,"Play pose survived cleanup");
+                }
+            }
+        }
+        static void CheckFoodTheft(){
+            var area=new Size(640,400);
+            int ownerWins=0;
+            for(int seed=0;seed<42;seed++){
+                bool interrupted=seed==40,ownerAway=seed==41;
+                var owner=new Pet(PetKind.Crow,new V(ownerAway?500:348,174),15){Hunger=10,IdleTime=90};
+                var thief=new Pet(PetKind.Rat,new V(215,190),25){Hunger=80,IdleTime=90};
+                var pets=new List<Pet>{owner,thief};
+                var yard=new Playground(seed);
+                yard.RestoreFood(owner,ItemKind.Cheese,new V(305,168),3,area);
+                var food=yard.Items[0];food.Wait=0;
+                yard.Tick(13,pets,p=>true,area,null);
+                Need(food.Visitor==thief&&food.StoredFor==owner,"Thief did not single out a cached snack");
+                bool sawFight=false,wobbled=false;
+                for(int step=0;step<1400&&food.Theft;step++){
+                    yard.Tick(.01,pets,p=>true,area,null);
+                    foreach(Pet p in pets)p.Update(.01,area,p.Pos,false,false);
+                    sawFight|=food.Defender==owner;
+                    wobbled|=food.Defender!=null&&(food.FoodPosition-food.Pos).Length>1;
+                    if(interrupted&&food.Defender!=null){yard.Cancel(owner);break;}
+                }
+                Need(yard.Items.Count==1&&!food.Theft&&food.Defender==null,"Theft left a duplicate or unresolved fight");
+                if(interrupted){
+                    Need(sawFight&&food.StoredFor==owner&&food.Visitor==null&&thief.Job==Job.Wander,
+                        "Interrupted fight did not release both pets or return the food");
+                    continue;
+                }
+                if(ownerAway){
+                    Need(!sawFight&&food.FleeingWithFood&&food.Visitor==thief&&food.StoredFor==null,
+                        "An absent owner caught the theft");
+                    V oldPlace=new V(305,168);
+                    for(int step=0;step<1300&&yard.Items.Contains(food);step++){
+                        yard.Tick(.01,pets,p=>true,area,null);
+                        foreach(Pet p in pets)p.Update(.01,area,p.Pos,false,false);
+                    }
+                    Need(!yard.Items.Contains(food)&&food.Uses==3&&(food.Pos-oldPlace).Length>45&&thief.Job==Job.AfterPrank,
+                        "Stolen food did not reach the escape spot and get eaten exactly once");
+                    continue;
+                }
+                var roll=new Random(seed);
+                roll.NextDouble(); // Time until the next incident takes one draw.
+                bool expectedOwner=roll.Next(100)<70;
+                Need(sawFight&&wobbled&&(food.StoredFor==owner)==expectedOwner,"The contested outcome missed its 70/30 roll");
+                if(expectedOwner)ownerWins++;
+                else Need(food.FleeingWithFood&&food.Visitor==thief&&food.InMouth,"The thief won but did not carry the food away");
+            }
+            Need(ownerWins>20&&ownerWins<40,"Deterministic trial did not cover both results");
+        }
         static void CheckPlayground(){
             var area=new Size(420,280);V cursor=new V(100,80);
             var prefs=new PetOptions();var rng=new Random(77);
@@ -627,6 +1277,7 @@ namespace DeskTrio {
             using(var art=new ItemArt())using(var canvas=new Bitmap(200,120))using(var g=Graphics.FromImage(canvas)){
                 foreach(ItemKind kind in Enum.GetValues(typeof(ItemKind))){
                     art.Draw(g,kind,50,50,2,30);var yard=new Playground(41);var pets=Trio();
+                    foreach(var p in pets)p.Hunger=80;
                     var item=yard.Add(kind,new V(185,155),area);
                     bool visited=false;
                     for(int i=0;i<1600&&yard.Items.Count>0&&item.Uses<3;i++){
@@ -643,16 +1294,45 @@ namespace DeskTrio {
                     yard.ClearItems();Need(pets.TrueForAll(p=>p.Job!=Job.Prop),"Clear stranded pet");
                 }
             }
+            CheckLiveToyOutcomes();
+            CheckPlayRoutes();
+            CheckGroundPickup();
+            CheckFoodStorage();
+            CheckFoodLifecycle();
+            CheckMultipleCaches();
+            CheckFoodTheft();
             foreach(PairGame game in Enum.GetValues(typeof(PairGame))){
                 var pets=Trio();var pair=new PairPlay(pets[0],pets[2],game,area,game==PairGame.Tag?pets[1]:null);
-                bool hopped=false;V start=pair.ToyPos;bool passed=false;
+                bool hopped=false,reached=false,replied=false,waited=false;
+                V start=pair.ToyPos;bool passed=false;
+                V restingB=pair.B.Pos,groundA=pair.RopeA,groundB=pair.RopeB;
+                bool actingAlone=false,gotOne=false,hadA=false,hadB=false;
                 while(pair.Advance(.01,area)){
+                    if(game==PairGame.Tussle){
+                        if(!hadA&&!pair.GripA&&pair.Stage==0)Need((pair.RopeA-groundA).Length<.001,"Loose A end moved before contact");
+                        if(!pair.GripB&&pair.Stage<4)Need((pair.RopeB-groundB).Length<.001,"Loose B end moved before contact");
+                        if(pair.GripA&&!hadA)Need((pair.A.PlayMouth-groundA).Length<.26,"First muzzle missed the grounded end");
+                        if(pair.GripB&&!hadB)Need((pair.B.PlayMouth-groundB).Length<.26,"Second muzzle missed the grounded end");
+                        if(pair.Stage==0&&!pair.GripA)Need((pair.B.Pos-restingB).Length<.001,"Partner approached before seeing the first pickup");
+                        gotOne|=pair.GripA&&!pair.GripB&&pair.B.WatchingPlay;
+                        hadA=pair.GripA;hadB=pair.GripB;
+                    }
+                    actingAlone|=pair.Stage==0&&pair.B.WatchingPlay&&(pair.A.Pos-pair.A.Start).Length>3;
                     foreach(var p in pets)p.Update(.01,area,cursor,false,false);
                     hopped|=pair.A.PlayHop>2||pair.B.PlayHop>2;passed|=(pair.ToyPos-start).Length>8;
+                    waited|=pair.Stage==1&&(pair.A.WatchingPlay||pair.B.WatchingPlay);
+                    if(pair.Game==PairGame.Tussle&&pair.Stage>0&&pair.Stage<4){
+                        Need((pair.A.Pos-pair.B.Pos).Length>68,"Bodies must leave a visible space between the rope ends");
+                        Need((pair.RopeA-pair.RopeB).Length>15,"Rope disappeared between the mouths");
+                    }
+                    reached|=pair.Stage==1&&pair.A.PlayReach.Length>4&&pair.B.PlayReach.Length<1;
+                    replied|=reached&&pair.Stage==1&&pair.B.PlayReach.Length>3;
                 }
                 Need(pair.Stage==4&&pair.Age<24,"Incomplete pair choreography "+game);
-                if(game==PairGame.Tussle)Need(hopped,"Tussle poses missing");
-                if(game==PairGame.Pass)Need(passed,"Pair toy did not move");
+                if(!pair.HasToy)Need(waited,"Play partners never waited for a cue: "+game);
+                Need(actingAlone,"The second pet followed in lockstep: "+game);
+                if(game==PairGame.Tussle)Need(gotOne&&hopped&&reached&&replied,"Rope needs a pickup, a pull and a separate reaction");
+                if(game==PairGame.Pass)Need(passed&&Math.Abs(pair.Spin)>180,"Ball did not roll between the players");
                 pair.End();Need(pets.TrueForAll(p=>!p.Directed),"Pair did not finish");
             }
             var group=Trio();var garden=new Playground(3);

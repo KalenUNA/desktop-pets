@@ -63,9 +63,6 @@ namespace DeskTrio {
                 view=FindWindowEx(worker,IntPtr.Zero,"SHELLDLL_DefView",null);
             return view==IntPtr.Zero?IntPtr.Zero:FindWindowEx(view,IntPtr.Zero,"SysListView32",null);
         }
-        static bool Available(string path){
-            return (File.GetAttributes(path)&(FileAttributes.Hidden|FileAttributes.System|FileAttributes.Offline))==0;
-        }
         static void AddName(Dictionary<string,string> paths,string name,string path){
             string previous;
             if(!paths.TryGetValue(name,out previous))paths.Add(name,path);
@@ -142,8 +139,9 @@ namespace DeskTrio {
         // Reservoir sampling avoids privileging the first filenames or storing a whole directory.
         internal static NestIcon PickIcon(string source,Random rng,HashSet<string> recent){
             try{
-                if(!Available(source))return null;
-                if(!Directory.Exists(source))return NestIcon.Read(source);
+                var attributes=File.GetAttributes(source);
+                if(!NestIcon.IsAvailable(attributes))return null;
+                if((attributes&FileAttributes.Directory)==0)return NestIcon.Read(source);
                 const int sampleSize=24;
                 var sample=new List<string>(sampleSize);int visited=0;
                 foreach(string entry in Directory.EnumerateFileSystemEntries(source)){
@@ -152,13 +150,21 @@ namespace DeskTrio {
                     if(sample.Count<sampleSize)sample.Add(entry);
                     else if(idx<sampleSize)sample[idx]=entry;
                 }
+                for(int i=sample.Count-1;i>0;i--){
+                    int j=rng.Next(i+1);string swap=sample[i];sample[i]=sample[j];sample[j]=swap;
+                }
+                // Sometimes take the folder itself, and use it when there are no usable contents.
+                sample.Insert(rng.Next(3)==0?0:sample.Count,source);
                 NestIcon repeat=null;
-                for(int i=sample.Count-1;i>=0;i--){
-                    int j=rng.Next(i+1);string path=sample[j];sample[j]=sample[i];
+                foreach(string path in sample){
                     NestIcon icon=NestIcon.Read(path);
                     if(icon==null)continue;
-                    if(!recent.Contains(icon.Key))return icon;
+                    if(!recent.Contains(icon.Key)){
+                        if(repeat!=null)repeat.Dispose();
+                        return icon;
+                    }
                     if(repeat==null)repeat=icon;
+                    else icon.Dispose();
                 }
                 return repeat;
             }catch(IOException){}catch(UnauthorizedAccessException){}
@@ -199,15 +205,20 @@ namespace DeskTrio {
             var rng=new Random(seed);var candidates=new List<DesktopFind>();
             foreach(var icon in Scan(area)){
                 if(!icon.Uncovered())continue;
-                string folder=CollectionPath(icon.PathName);if(!Directory.Exists(folder))continue;
-                icon.PathName=folder;candidates.Add(icon);
+                icon.PathName=CollectionPath(icon.PathName);
+                candidates.Add(icon);
             }
             OpenFolders(area,candidates);
             if(candidates.Count==0)return null;
             if(previous.HasValue&&candidates.Exists(c=>c.Pixel!=previous.Value))candidates.RemoveAll(c=>c.Pixel==previous.Value);
-            var source=candidates[rng.Next(candidates.Count)];
-            // An empty folder can yield a twig. Files of every type can yield a shell icon.
-            source.Material=PickIcon(source.PathName,rng,recent);return source;
+            int attempts=Math.Min(6,candidates.Count);
+            for(int i=0;i<attempts;i++){
+                int pick=rng.Next(candidates.Count);var source=candidates[pick];
+                candidates.RemoveAt(pick);
+                source.Material=PickIcon(source.PathName,rng,recent);
+                if(source.Material!=null)return source;
+            }
+            return null;
         }
     }
 }

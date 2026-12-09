@@ -69,13 +69,21 @@ namespace DeskTrio {
         }
 
         void DrawDogAtBone(Graphics g,Pet p){
+            DrawDogAtBurial(g,p,p.Act,p.HabitatProp,p.Time,true);
+        }
+        public void DrawFoodDig(Graphics g,Pet p,DeskItem food){
+            DrawGround(g,p);
+            bool bury=food.InMouth;
+            double time=bury?food.Touch*Pet.FinishBury/1.32:food.Touch*2.05/.96;
+            DrawDogAtBurial(g,p,bury?HabitatAct.Bury:HabitatAct.Unbury,bury?food.StorageSpot:food.Pos,time,false);
+        }
+        void DrawDogAtBurial(Graphics g,Pet p,HabitatAct act,V spot,double t,bool bone){
             var c=palette!=null&&palette.UseColors?palette.Colors:PetOptions.Defaults;
             Color coat=c[9],paw=c[10],ink=c[11],cream=Color.FromArgb(247,224,188);
             Color ear=Shift(Color.FromArgb(129,78,53),PetOptions.Defaults[9],coat);
-            bool chew=p.Act==HabitatAct.Chew,retrieve=p.Act==HabitatAct.Unbury;
-            int side=chew?(Math.Cos(p.Body)>=0?1:-1):p.DigSide;
+            bool chew=act==HabitatAct.Chew,retrieve=act==HabitatAct.Unbury;
+            int side=chew?(Math.Cos(p.Body)>=0?1:-1):(spot.X>=p.Pos.X?1:-1);
             var state=g.Save();g.TranslateTransform((float)p.Pos.X,(float)p.Pos.Y);g.ScaleTransform(side,1);
-            double t=p.Time;
             if(chew){
                 double settle=Pet.Ease(t/.50),jaw=.5+.5*Math.Sin(t*12);
                 DogDown(g,settle,0,coat,paw,ink,jaw);
@@ -83,7 +91,7 @@ namespace DeskTrio {
                 DrawBone(g,food);Pad(g,new V(17,-1),3,1.7,cream);
                 g.Restore(state);return;
             }
-            V pit=new V(side*(p.HabitatProp.X-p.Pos.X),p.HabitatProp.Y-p.Pos.Y);
+            V pit=new V(side*(spot.X-p.Pos.X),spot.Y-p.Pos.Y);
             double depth=retrieve?Pet.Ease(t/1.15):Pet.Ease(t/Pet.BoneDrop)*(1-Pet.Ease((t-Pet.FillStart)/(Pet.FinishBury-Pet.FillStart)));
             if(depth>.01){
                 Pad(g,pit,2+7*depth,1+2.8*depth,Color.FromArgb(138,108,81));
@@ -125,10 +133,10 @@ namespace DeskTrio {
             Stroke(g,ear,6,head+new V(-4,-3),head+new V(-5,4));
             V mouth=head+new V(9,6);
             if(retrieve){
-                if(t>1.0){double pick=Pet.Ease((t-1.53)/.29);DrawBone(g,pit+(mouth-pit)*pick);}
+                if(bone&&t>1.0){double pick=Pet.Ease((t-1.53)/.29);DrawBone(g,pit+(mouth-pit)*pick);}
             }else if(t<Pet.FillStart+.45){
                 double release=Pet.Ease((t-Pet.BoneDrop-.19)/.40);
-                DrawBone(g,mouth+(pit-mouth)*release);
+                if(bone)DrawBone(g,mouth+(pit-mouth)*release);
                 if(filling)Pad(g,pit+new V(0,1.6),8,3*Pet.Ease((t-Pet.FillStart)/.45),Color.FromArgb(153,124,98));
             }
             if(filling)Pad(g,pit+new V(0,1),5,1.8*Pet.Ease((t-Pet.FillStart)/.45)+.1,Color.FromArgb(153,124,98));

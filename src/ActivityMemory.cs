@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
 
 namespace DeskTrio {
@@ -85,12 +86,46 @@ namespace DeskTrio {
             }catch(InvalidDataException){}catch(IOException){}catch(UnauthorizedAccessException){}
         }
         public void Finish(Pet pet,Size world,bool keep){
-            string path=FileFor(pet),temp=null;
+            Save(FileFor(pet),keep&&pet.HasHomeMemory,w=>pet.WriteHome(w,world));
+        }
+        string FoodFile(Pet p){return Path.ChangeExtension(FileFor(p),".food");}
+        public void FinishFood(Pet pet,Size world,bool keep,Playground yard){
+            Save(FoodFile(pet),keep,w=>{
+                var foods=new List<DeskItem>(yard.CachedFoods(pet));
+                w.Write((byte)2);
+                w.Write((byte)Math.Round(pet.Hunger));
+                w.Write((byte)foods.Count);
+                foreach(var food in foods){
+                    w.Write((byte)food.Kind);w.Write((byte)(3-food.Uses));
+                    w.Write(food.Pos.X/world.Width);w.Write(food.Pos.Y/world.Height);
+                }
+            });
+        }
+        public void RestoreFood(Pet pet,Size world,Playground yard){
             try{
-                if(!keep||!pet.HasHomeMemory){if(File.Exists(path))File.Delete(path);return;}
+                using(var input=File.OpenRead(FoodFile(pet)))using(var r=new BinaryReader(input)){
+                    int version=r.ReadByte();
+                    if(version!=1&&version!=2)return;
+                    int hunger=r.ReadByte(),count=r.ReadByte();
+                    if(hunger>100||count>(version==1?1:Playground.CacheLimit(pet))||input.Length!=3+18*count)return;
+                    var kinds=new ItemKind[count];var portions=new byte[count];var places=new V[count];
+                    for(int i=0;i<count;i++){
+                        byte kind=r.ReadByte(),bites=r.ReadByte();double x=r.ReadDouble(),y=r.ReadDouble();
+                        if(kind>(byte)ItemKind.Seeds||bites<1||bites>3||!(x>=0&&x<=1&&y>=0&&y<=1))return;
+                        kinds[i]=(ItemKind)kind;portions[i]=bites;places[i]=new V(x*world.Width,y*world.Height);
+                    }
+                    for(int i=0;i<count;i++)yard.RestoreFood(pet,kinds[i],places[i],portions[i],world);
+                    pet.Hunger=hunger;
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        void Save(string path,bool keep,Action<BinaryWriter> write){
+            string temp=null;
+            try{
+                if(!keep){if(File.Exists(path))File.Delete(path);return;}
                 Directory.CreateDirectory(folder);temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                 using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                using(var w=new BinaryWriter(f)){pet.WriteHome(w,world);w.Flush();f.Flush(true);}
+                using(var w=new BinaryWriter(f)){write(w);w.Flush();f.Flush(true);}
                 if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
                 temp=null;
             }catch(IOException){}catch(UnauthorizedAccessException){}
