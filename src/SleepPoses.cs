@@ -22,7 +22,7 @@ namespace DeskTrio {
             switch(p.Kind){
                 case PetKind.Crow:Roost(g,tuck,breath,coat,paws,ink);break;
                 case PetKind.Dog:DogDown(g,tuck,breath,coat,paws,ink);break;
-                case PetKind.Cat:CatCurl(g,tuck,breath,coat,paws,ink);break;
+                case PetKind.Cat:CatCurl(g,tuck,breath,coat,paws,ink,p.CatAlert);break;
                 default:RatCurl(g,tuck,breath,coat,paws,ink);break;
             }
             g.Restore(state);
@@ -62,7 +62,7 @@ namespace DeskTrio {
             else Pad(g,head+new V(4,-1),1.4,1.6,ink);
             Stroke(g,ear,6,head+new V(-4,-3),head+new V(-5,4));Pad(g,head+new V(-5,4),3.2,3.5,ear);
         }
-        void CatCurl(Graphics g,double t,double b,Color coat,Color feet,Color ink){
+        void CatCurl(Graphics g,double t,double b,Color coat,Color feet,Color ink,double alert){
             double back=-11+2*t+b;
             Pad(g,new V(-4,back),14,10.8,coat);Pad(g,new V(-9,-6),8,6,coat);
             V h=new V(11-3*t,-15+7*t+b*.4);
@@ -76,7 +76,8 @@ namespace DeskTrio {
             Stroke(g,ink,1,h+new V(turn,-1),h+new V(4*turn,0));Pad(g,h+new V(6*turn,2),1.3,1,ear);
             // The tail curves from the haunch across the forepaws.
             Color tail=ControlPaintDark(feet);
-            Stroke(g,tail,4.2f,new V(-17,back),new V(-20,back+5),new V(-17,-1),new V(-8,1),new V(1+6*t,0),new V(5+5*t,-2));
+            Stroke(g,tail,4.2f,new V(-17,back),new V(-20,back+5),new V(-17,-1),new V(-8,1),new V(1+6*t-4*alert,-2*alert),new V(5+5*t-9*alert,-2-6*alert));
+            if(alert>.45)Pad(g,h+new V(2*turn,-1),1.35,1.8,ink);
         }
         void RatCurl(Graphics g,double t,double b,Color coat,Color feet,Color ink){
             double back=-10+2*t+b;

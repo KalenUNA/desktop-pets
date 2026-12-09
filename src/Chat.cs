@@ -111,15 +111,17 @@ namespace DeskTrio {
             bool continuation=available&&adjacent&&script[next].Speaker==Current.Speaker;
             double lastGlyph=reveal.Length==0?0:reveal[reveal.Length-1];
 
-            // Only the deliberate Crow-to-Rat gag can end an unfinished turn.
-            bool puncture=available&&adjacent&&Growing&&spoken.Length>0&&FullText.Length>=64&&script[next].Speaker==PetKind.Rat;
-            if(puncture&&Age(now)<lastGlyph*.80)return;
-            if(available&&!puncture){
+            // A deliberate Rat interruption pops the Crow bubble after its reading time.
+            bool puncture=available&&adjacent&&Growing&&spoken.Length>0&&FullText.Length>=64
+                &&script[next].Speaker==PetKind.Rat&&script[next].Interrupt;
+            if(available){
                 if(Age(now)<lastGlyph)return;
                 if(!finishedAt.HasValue)finishedAt=now;
                 double readFor=now-finishedAt.Value;
                 if(continuation){
                     if(readFor<.16)return;
+                }else if(puncture){
+                    if(readFor<HoldSeconds)return;
                 }else if(next<script.Length){
                     double replyGap=script[next].Interrupt?.32:.62;
                     if(readFor<replyGap||Previous!=null)return;

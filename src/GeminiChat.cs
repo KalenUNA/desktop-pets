@@ -27,8 +27,8 @@ namespace DeskTrio {
                     "Crow is quick, loud and touchy. It corrects itself halfway through, piles up clauses and gives too much detail about shiny things it has stashed. It gets flustered when Rat spots the contradiction.":
                     "乌鸦话密、嘴快、容易急，爱把自己捡过的亮东西扯进来。说到一半会自己改口，被老鼠戳穿就急着辩解。";
                 case PetKind.Rat:return english?
-                    "Rat notices the missing detail. Usually one dry, exact line exposes what Crow missed. It hoards food and counts things. Once in a while an odd detail makes it talk longer, quietly following a thought it cannot quite settle.":
-                    "老鼠多数时候只说一句，淡淡地指出谁说漏了什么，损人也说得具体。它会藏食物、数碎屑。偶尔被一件小事勾住才多说，静静想到一个连自己也答不上来的问题。";
+                    "Rat speaks once per scene in one dry sentence of at most eight words, even when opening. It notices the one concrete thing everyone missed.":
+                    "老鼠整场只开口一次，开场也只说一个短句，最多十六字。聪明、寡言，具体指出别人漏掉的那个细节。";
                 case PetKind.Cat:return english?
                     "Cat sounds half awake, offers a few blunt words, and values sun, quiet and its own spot. It may suddenly get excited by something moving. Never gives a speech or a pep talk.":
                     "猫像刚睡醒，通常几个字就够。它在意太阳照不照得到、哪里安静、谁占了位置；看到会跑的东西偶尔突然兴奋。";
@@ -54,7 +54,7 @@ namespace DeskTrio {
                 " about one verifiable detail in the ordered images. Begin with a brief concrete reaction by "+cast[0]+
                 " so it streams immediately. The pets have known one another for years. Respond to someone else's exact claim or bad habit. "+
                 "Speech packets by the same speaker share a bubble. Crow can string together three to six packets. "+
-                "Rat usually cuts in with one short reply, but sometimes gets a longer, dry train of thought. "+
+                "Only one Rat packet per scene. Keep its opening or interruption to a single short remark. "+
                 "The quieter two keep their turns brief, even when opening the scene. A longer turn can link the detail to an animal's own habits, then notice where the thought gets stuck. "+
                 "Answer lines can be much shorter than the turn they reply to. A solo pet speaks in its own style. Use only the supplied animals and invent their wording from this particular change. "+
                 "Mark surge only for a truly wound-up Crow turn, and interrupt only for an actual interruption. No generic greetings, filler, stage directions or claims about screen activity that the frames cannot show. "+
@@ -189,6 +189,22 @@ namespace DeskTrio {
                 }
             }
 
+            bool ratSpoke;
+            static string RatRemark(string text){
+                int end=text.IndexOfAny(new[]{'.','!','?','。','！','？',';','；'});
+                if(end>=0)text=text.Substring(0,end+1);
+                bool han=false;
+                foreach(char ch in text)if(ch>='㐀'&&ch<='鿿'){han=true;break;}
+                if(han){
+                    int[] chars=System.Globalization.StringInfo.ParseCombiningCharacters(text);
+                    if(chars.Length<=16)return text;
+                    int cut=text.LastIndexOfAny(new[]{'，','、','：'},chars[15]);
+                    return text.Substring(0,cut>=5?cut:chars[15]).TrimEnd()+"。";
+                }
+                string[] words=text.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+                return words.Length<=8?text:string.Join(" ",words,0,8).TrimEnd(',',':','-')+".";
+            }
+
             void Publish(){
                 var line=json.Deserialize<ModelLine>(entry.ToString());
                 entry.Clear();
@@ -196,8 +212,12 @@ namespace DeskTrio {
                 int n=Array.FindIndex(speakers,kind=>kind.ToString().ToLowerInvariant()==line.speaker);
                 if(n<0)return;
                 string text=string.Join(" ",line.text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries));
-                if(text.Length>168)return;
                 var kindValue=speakers[n];
+                if(kindValue==PetKind.Rat){
+                    if(ratSpoke)return;
+                    text=RatRemark(text);ratSpoke=true;
+                }
+                else if(text.Length>168)return;
                 bool interruption=line.interrupt&&previous.HasValue&&previous!=kindValue;
                 receive(new ChatLine(kindValue,text,interruption,line.surge&&kindValue==PetKind.Crow));
                 previous=kindValue;

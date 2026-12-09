@@ -47,6 +47,18 @@ namespace DeskTrio {
         [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
         static extern IntPtr SHGetFileInfo(string path,uint attributes,out ShellInfo info,uint size,uint flags);
         [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
+        public static NestIcon Pebble(int shade){
+            using(var rock=new Bitmap(Side,Side,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(rock)){
+                    int grey=117+shade%23;
+                    using(var edge=new SolidBrush(Color.FromArgb(grey-31,grey-25,grey-24)))
+                        g.FillPolygon(edge,new[]{new Point(1,9),new Point(4,5),new Point(11,4),new Point(15,8),new Point(13,12),new Point(5,13)});
+                    using(var top=new SolidBrush(Color.FromArgb(grey+18,grey+20,grey+25)))
+                        g.FillPolygon(top,new[]{new Point(2,8),new Point(5,5),new Point(11,5),new Point(14,8),new Point(10,10),new Point(5,10)});
+                }
+                return SnapshotImage(rock);
+            }
+        }
         static NestIcon Snapshot(Icon source){
             using(var original=source.ToBitmap())return SnapshotImage(original);
         }
@@ -72,21 +84,27 @@ namespace DeskTrio {
             try{using(var icon=Icon.FromHandle(info.Icon))return icon.ToBitmap();}
             finally{DestroyIcon(info.Icon);}
         }
+        internal static bool IsAvailable(FileAttributes attributes){
+            const FileAttributes recall=(FileAttributes)(0x00040000|0x00400000); // Cloud placeholder flags
+            return (attributes&(FileAttributes.Hidden|FileAttributes.System|FileAttributes.Offline|recall))==0;
+        }
         public static NestIcon Read(string path){
             try{
-                if((File.GetAttributes(path)&(FileAttributes.Hidden|FileAttributes.System|FileAttributes.Offline))!=0)return null;
-                if(string.Equals(Path.GetExtension(path),".ico",StringComparison.OrdinalIgnoreCase)&&File.Exists(path)){
+                var attributes=File.GetAttributes(path);
+                if(!IsAvailable(attributes))return null;
+                string ext=(attributes&FileAttributes.Directory)!=0?"":Path.GetExtension(path).ToLowerInvariant();
+                if(ext==".ico"){
                     using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
                         if(file.Length>0&&file.Length<=4*1024*1024)
                             using(var artwork=new Icon(file,Side,Side))return Snapshot(artwork);
                     }
                 }
-                string ext=Path.GetExtension(path).ToLowerInvariant();
-                if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".gif"){
+                if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".gif"||ext==".bmp"){
                     try{
                         using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-                            if(file.Length<=2*1024*1024)using(var image=System.Drawing.Image.FromStream(file,false,false)){
-                                if((long)image.Width*image.Height<=2000000)return SnapshotImage(image);
+                            // Decode one bounded local photo on the forage worker, then keep only its 16px snapshot.
+                            if(file.Length<=16L*1024*1024)using(var image=System.Drawing.Image.FromStream(file,false,false)){
+                                if((long)image.Width*image.Height<=16000000)return SnapshotImage(image);
                             }
                         }
                     }catch(ArgumentException){}catch(OutOfMemoryException){}

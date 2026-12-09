@@ -28,6 +28,23 @@ namespace DeskTrio {
             Bitmap b=icons[(int)kind];g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;
             g.DrawImage(b,new RectangleF(-b.Width*scale/2,-b.Height*scale/2,b.Width*scale,b.Height*scale));g.Restore(state);
         }
+        public void DrawRope(Graphics g,V left,V right,double slack){
+            V mid=(left+right)*.5+new V(0,slack);
+            using(var cord=new Pen(Color.FromArgb(155,64,70),3))
+            using(var twist=new Pen(Color.FromArgb(248,177,117),1.6f)){
+                g.DrawLine(cord,left.Point,mid.Point);g.DrawLine(cord,mid.Point,right.Point);
+                // The pale twists make it possible to follow the pull on a dark desktop.
+                foreach(V end in new[]{left,right}){
+                    V half=end-mid;
+                    int n=Math.Max(1,(int)(half.Length/6));
+                    for(int i=0;i<n;i++){
+                        V at=mid+half*((i+.4)/n);g.DrawLine(twist,at.Point,(at+new V(1.4,-1.8)).Point);
+                    }
+                }
+                g.DrawLine(cord,mid.Point,(mid+new V(2,6)).Point);
+                g.FillRectangle(Brushes.IndianRed,(float)mid.X-2,(float)mid.Y-2,5,4);
+            }
+        }
         public void Dispose(){foreach(var b in icons)b.Dispose();}
     }
 

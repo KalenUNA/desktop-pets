@@ -144,7 +144,7 @@ namespace DeskTrio {
                 nextScreenPoll=now+.7;
                 var current=ScreenDialogueWindow.Current();
                 if(current==null){
-                    if(observedWindow!=null)ResetScreenDialogue(true);
+                    if(observedWindow!=null&&!PetPointerActive)ResetScreenDialogue(true);
                 }else if(!current.SameWindow(observedWindow)){
                     ResetScreenDialogue(true);
                     observedWindow=current;windowSince=now;nextCapture=now;
@@ -294,19 +294,24 @@ namespace DeskTrio {
         Pet ChatPet(PetKind kind){return pets.Find(p=>p.Kind==kind);}
         bool CanChat(PetKind kind,bool awake){
             Pet p=ChatPet(kind);
-            return p!=null&&VisiblePet(p)&&p!=landingPet&&!p.Directed&&p.Job!=Job.Tug&&!p.Gripping&&!p.Carrying
+            return p!=null&&VisiblePet(p)&&(p.Job!=Job.Dizzy||IsSpeaking(p))&&(p!=landingPet||IsSpeaking(p)||chat.HasQueuedTurn(kind))&&!p.Directed&&p.Job!=Job.Tug&&p.Job!=Job.AfterPrank&&!p.Gripping&&!p.Carrying
                 &&(p.Act!=HabitatAct.RestInside&&p.Act!=HabitatAct.EnterHole&&p.Act!=HabitatAct.LeaveHole)
                 &&(!awake||p.Act!=HabitatAct.CatNap&&p.Act!=HabitatAct.NestRest&&p.Act!=HabitatAct.Doze)
                 &&ClientRectangle.Contains(Point.Round(ToPixel(p.Pos).Point));
         }
 
         Pet stoppedSpeaker;
+        double restingHead,restingLean;
         bool IsSpeaking(Pet pet){return chat.Current!=null&&chat.Current.Speaker==pet.Kind;}
         void PlantSpeaker(){
             Pet speaker=chat.Current==null?null:ChatPet(chat.Current.Speaker);
             if(stoppedSpeaker==speaker)return;
+            if(stoppedSpeaker!=null){
+                stoppedSpeaker.Head=restingHead;stoppedSpeaker.Lean=restingLean;
+            }
             stoppedSpeaker=speaker;
             if(speaker==null)return;
+            restingHead=speaker.Head;restingLean=speaker.Lean;
             speaker.PlayHop=0;
             foreach(var foot in speaker.Feet){
                 foot.Origin=foot.Pos;foot.Age=-1;foot.Lift=0;
@@ -333,13 +338,22 @@ namespace DeskTrio {
                 popAt=now;
             }
             PlantSpeaker();
+            if(stoppedSpeaker!=null&&stoppedSpeaker.Kind==PetKind.Crow){
+                int letters=chat.VisibleLength(now);
+                double beat=letters<chat.Current.Text.Length?Math.Sin(letters*.73):0;
+                stoppedSpeaker.Head=restingHead+.34*beat;
+                stoppedSpeaker.Lean=beat>.22?1:0;
+            }
             PetKind? interrupted=chat.InterruptedSpeaker;
             if(interrupted.HasValue&&chat.Age(now)<.65){
                 var listener=ChatPet(interrupted.Value);
                 var speaker=ChatPet(chat.Current.Speaker);
                 if(listener.Job==Job.Wander&&CanChat(listener.Kind,true)){
                     V direction=speaker.Pos-listener.Pos;
-                    if(direction.Length>1)listener.Head=Math.Atan2(direction.Y/Pet.K,direction.X);
+                    if(direction.Length>1&&chat.Age(now)>.19){
+                        listener.Head=Math.Atan2(direction.Y/Pet.K,direction.X);
+                        listener.Lean=1;
+                    }
                 }
             }
             if(commentGlance!=null){
@@ -369,20 +383,22 @@ namespace DeskTrio {
             drawnChatText=drawnPreviousText=null;
         }
 
-        Rectangle BubbleBox(PetKind speaker,string shown,bool old,bool growing,bool paired){
+        Rectangle BubbleBox(PetKind speaker,string shown,string full,bool old){
             Point at=Point.Round(ToPixel(ChatPet(speaker).Pos).Point);
-            int width=growing?ClientSize.Width*72/100:Math.Min(480,Math.Max(332,ClientSize.Width*36/100));
-            int widest=paired?(ClientSize.Width-28)/2:ClientSize.Width-16;
-            Size size=pixelChat.SizeFor(shown,Math.Max(40,Math.Min(width,widest)),Math.Max(44,ClientSize.Height-20),old);
+            // Both bubbles use the same width limit throughout a turn. Placement can change independently.
+            int width=Math.Min(500,Math.Max(220,ClientSize.Width*39/100));
+            int widest=(ClientSize.Width-28)/2;
+            Size size=pixelChat.SizeFor(shown,Math.Max(40,Math.Min(width,widest)),Math.Max(44,ClientSize.Height-20),old,full);
             int x=Math.Max(6,Math.Min(at.X-size.Width/2,ClientSize.Width-size.Width-6));
-            int y=at.Y-27*magnification-size.Height;
+            int rise=ChatPet(speaker)==placing?24:0;
+            int y=at.Y-(27+rise)*magnification-size.Height;
             if(y<5)y=Math.Min(Math.Max(5,ClientSize.Height-size.Height-8),at.Y+12);
             return new Rectangle(x,y,size.Width,size.Height);
         }
 
         Rectangle ArrangePrevious(ref Rectangle current){
             if(chat.Previous==null||!VisiblePet(ChatPet(chat.Previous.Speaker)))return Rectangle.Empty;
-            Rectangle previous=BubbleBox(chat.Previous.Speaker,chat.PreviousText,true,false,true);
+            Rectangle previous=BubbleBox(chat.Previous.Speaker,chat.PreviousText,chat.PreviousText,true);
             Rectangle clearance=current;clearance.Inflate(4,9);
             if(!clearance.IntersectsWith(previous))return previous;
             int above=clearance.Top-previous.Height-4;
@@ -418,8 +434,7 @@ namespace DeskTrio {
             if(now-popAt>=ChatPopSeconds)popBox=Rectangle.Empty;
             string shown=chat.ShownText(now);
             PetKind speaker=chat.Current.Speaker;
-            bool paired=chat.Previous!=null&&VisiblePet(ChatPet(chat.Previous.Speaker));
-            Rectangle current=BubbleBox(speaker,shown,false,chat.Growing,paired);
+            Rectangle current=BubbleBox(speaker,shown,chat.FullText,false);
             Rectangle previous=ArrangePrevious(ref current);
             PetKind prior=previous.IsEmpty?speaker:chat.Previous.Speaker;
             int tail=BubbleTail(speaker,current);
@@ -457,7 +472,7 @@ namespace DeskTrio {
         }
 
         void DrawChat(Graphics g,double now,Rectangle clip){
-            if(chat.Current==null||currentChatBox.IsEmpty||paused||editing||placing!=null||pressedPet!=null)return;
+            if(chat.Current==null||currentChatBox.IsEmpty||paused||editing)return;
             if(!chatDamage.IntersectsWith(clip))return;
             var state=g.Save();
             g.ResetTransform();
